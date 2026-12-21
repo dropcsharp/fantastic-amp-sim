@@ -1,0 +1,74 @@
+#pragma once
+#include "PluginProcessor.h"
+
+// Utseendet på rattar, knappar och menyer.
+class AmpLook : public juce::LookAndFeel_V4
+{
+public:
+    AmpLook();
+    juce::Colour accent { 0xffe8823a };
+    void drawRotarySlider (juce::Graphics&, int, int, int, int, float, float, float, juce::Slider&) override;
+    void drawButtonBackground (juce::Graphics&, juce::Button&, const juce::Colour&, bool, bool) override;
+    void drawButtonText (juce::Graphics&, juce::TextButton&, bool, bool) override;
+    void drawComboBox (juce::Graphics&, int, int, bool, int, int, int, int, juce::ComboBox&) override;
+    juce::Font getComboBoxFont (juce::ComboBox&) override { return juce::Font (juce::FontOptions (15.0f)); }
+};
+
+// Själva panelen. Ritas alltid i 920x540 och skalas sedan till fönstret.
+class AmpPanel : public juce::Component, public juce::FileDragAndDropTarget, private juce::Timer
+{
+public:
+    static constexpr int W = 920, H = 540;
+    explicit AmpPanel (AmpProcessor&);
+    ~AmpPanel() override;
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    bool isInterestedInFileDrag (const juce::StringArray&) override;
+    void filesDropped (const juce::StringArray&, int, int) override;
+
+private:
+    using APVTS = juce::AudioProcessorValueTreeState;
+    struct Knob : juce::Slider
+    {
+        Knob() : juce::Slider (juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::NoTextBox) {}
+        juce::String name;
+        std::unique_ptr<APVTS::SliderAttachment> link;
+    };
+    void timerCallback() override;
+    void updateMode();
+    void browse (const juce::String& title, const juce::String& folder, const juce::String& types, std::function<juce::String (const juce::File&)>);
+    void showResult (const juce::String& error);
+    void meter (juce::Graphics&, juce::Rectangle<float>, float level) const;
+    int mode() const { return (int) proc.params.getRawParameterValue ("mode")->load(); }
+
+    AmpProcessor& proc;
+    AmpLook look;
+    std::array<Knob, 7> knobs;
+    std::array<juce::TextButton, 4> modeButtons;
+    juce::ComboBox channel, cab, source;
+    std::unique_ptr<APVTS::ComboBoxAttachment> channelLink, cabLink, sourceLink;
+    juce::TextButton loadIR { "Load IR..." }, loadNam { "Load NAM..." }, audio { "Audio settings" };
+    std::unique_ptr<juce::FileChooser> chooser;
+    juce::String message;
+    juce::uint32 messageUntil = 0;
+    int shownMode = -1;
+    float inLevel = 0, outLevel = 0;
+};
+
+class AmpEditor : public juce::AudioProcessorEditor
+{
+public:
+    explicit AmpEditor (AmpProcessor& p) : AudioProcessorEditor (p), panel (p)
+    {
+        addAndMakeVisible (panel);
+        panel.setSize (AmpPanel::W, AmpPanel::H);
+        setResizable (true, true);
+        getConstrainer()->setFixedAspectRatio ((double) AmpPanel::W / AmpPanel::H);
+        setResizeLimits (AmpPanel::W * 7 / 10, AmpPanel::H * 7 / 10, AmpPanel::W * 2, AmpPanel::H * 2);
+        setSize (AmpPanel::W, AmpPanel::H);
+    }
+    void paint (juce::Graphics& g) override { g.fillAll (juce::Colour (0xff141210)); }
+    void resized() override { panel.setTransform (juce::AffineTransform::scale ((float) getWidth() / AmpPanel::W)); }
+private:
+    AmpPanel panel;
+};

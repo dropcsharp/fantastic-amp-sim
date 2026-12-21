@@ -1,0 +1,25 @@
+DROPCSHARP'S FANTASTIC AMP SIM
+Made by Lindberg Digital
+
+KOM IGANG
+1. Packa upp hela zip-filen.
+2. Starta "Dropcsharps Fantastic Amp Sim".
+   Windows: om en bla ruta dyker upp, valj "Mer info" och "Kor anda".
+   Mac: om den blockeras, ga till Systeminstallningar > Integritet och sakerhet > "Oppna anda".
+3. Klicka "Audio settings".
+   Windows: valj ASIO som "Audio device type" och Focusrite som "Device".
+   Mac: valj Focusrite bade som "Input" och "Output".
+   Ta bort bocken vid "Mute audio input", annars hors inget.
+   Buffer: borja pa 128 samples. Knastrar det, valj 256.
+4. Valj vilket uttag gitarren sitter i, langst ner till vanster.
+5. Spela hart och vrid upp gain pa ljudkortet tills INPUT-mataren ar gul
+   vid harda slag men aldrig rod.
+
+SOM PLUGIN (valfritt)
+   Windows: lagg .vst3 i C:\Program Files\Common Files\VST3
+   Mac: lagg .vst3 i /Library/Audio/Plug-Ins/VST3 och .component i /Library/Audio/Plug-Ins/Components
+
+EGNA LJUD
+   Dra en IR (.wav) eller forstarkare (.nam) rakt in i fonstret.
+   Filerna laddas fran sin plats, sa flytta dem inte efterat.
+   Tips: spara dem i Dokument/Dropcsharp Amp Sim.
