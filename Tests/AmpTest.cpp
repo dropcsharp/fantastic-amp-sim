@@ -92,6 +92,23 @@ int main (int argc, char** argv)
                     }
                 }
     }
+    // Ljudkortet kan byta samplingsfrekvens och buffert medan appen är igång (till exempel DirectSound till ASIO).
+    // Samma förstärkare ska då fortsätta låta, även med ovanliga buffertar.
+    for (float mode : { 1.0f, 3.0f })
+    {
+        set (*p, "mode", mode); set (*p, "gain", 5);
+        for (double sr : { 48000.0, 44100.0, 192000.0, 88200.0, 176400.0, 48000.0 })
+        {
+            auto di = readWav (wav, sr); di.setSize (1, jmin (di.getNumSamples(), (int) sr * 2), true);
+            di.applyGain (0.35f / di.getMagnitude (0, di.getNumSamples()));
+            for (int block : { 480, 16, 48, 144, 441, 1024, 2048 })
+            {
+                auto r = run (*p, di, sr, block);
+                if (sr == 192000 || ! r.finite || r.rms < 0.003f) std::cout << "Byte till sr " << sr << " block " << block << " rms" << db (r.rms) << " cpu " << String (r.cpu, 0) << "%\n";
+                check (r.finite && r.rms > 0.003f, "byte av ljudkort sr " + String (sr) + " block " + String (block));
+            }
+        }
+    }
     // NAM-förstärkare i flera hastigheter
     set (*p, "mode", 2); set (*p, "gain", 5);
     const auto err = p->loadNam (namFile);
@@ -193,6 +210,29 @@ int main (int argc, char** argv)
         const double ms = (double) (first - 9600) / sr * 1000;
         std::cout << "Transponera " << String (st).paddedLeft (' ', 3) << ": ratt ton " << String (100 * good / all, 1) << "%  anslag " << String (ms, 1) << " ms  cpu " << String (cpu, 2) << "%  varsta block " << String (worst, 2) << " ms\n";
         check (good / all > 0.9 && ms < 35, "transponering " + String (st));
+    }
+    // Ackord nedåt: varje ton ska ligga still i styrka, både direkt efter anslaget och när den klingar.
+    for (int st : { -1, -2, -5, -7, -12 })
+    {
+        const double sr = 48000, tones[] = { 110.0, 164.9, 207.4, 277.3 }; Transposer t; t.prepare (sr);
+        std::vector<float> s ((size_t) sr * 2, 0.0f);
+        for (size_t i = 9600; i < s.size(); ++i) for (double f : tones) s[i] += (float) (0.08 * std::sin (MathConstants<double>::twoPi * f * (double) (i - 9600) / sr));
+        for (size_t i = 0; i < s.size(); i += 64) t.process (s.data() + i, 64, st);
+        double wobble[2] = {};
+        for (int part = 0; part < 2; ++part)
+            for (double f : tones)
+            {
+                double lo = 1e9, hi = 0; const int w = 6000;
+                for (int at = 9600 + (part == 0 ? 1500 : 24000); at < 9600 + (part == 0 ? 14400 - w : 60000); at += 480)
+                {
+                    std::complex<double> z;
+                    for (int i = 0; i < w; ++i) z += (double) s[(size_t) (at + i)] * (0.5 - 0.5 * std::cos (MathConstants<double>::twoPi * i / w)) * std::polar (1.0, -MathConstants<double>::twoPi * f * std::pow (2.0, st / 12.0) * i / sr);
+                    lo = jmin (lo, std::abs (z)); hi = jmax (hi, std::abs (z));
+                }
+                wobble[part] = jmax (wobble[part], 20 * std::log10 (hi / lo));
+            }
+        std::cout << "Ackord " << st << ": vobbel vid anslaget " << String (wobble[0], 2) << " dB, klingande " << String (wobble[1], 2) << " dB\n";
+        check (wobble[0] < 1.5 && wobble[1] < 2.0, "vobbel i ackord " + String (st));
     }
     // Noise gate: brus bort, toner kvar
     {

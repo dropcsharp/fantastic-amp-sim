@@ -62,6 +62,9 @@ private:
     void savePreset (bool confirm);
     void showNotice (const juce::String&);
     int transpose() const { return juce::roundToInt (proc.params.getRawParameterValue ("transpose")->load()); }
+    bool checkInput();
+    void inputHelp();
+    bool inputMuted = false;
     void browse (const juce::String& title, const juce::String& folder, const juce::String& types, std::function<juce::String (const juce::File&)>);
     void showResult (const juce::String& error);
     void meter (juce::Graphics&, juce::Rectangle<float>, float level) const;
@@ -100,7 +103,7 @@ private:
     juce::String shownPreset;
     juce::ComboBox channel, cab, source;
     std::unique_ptr<APVTS::ComboBoxAttachment> channelLink, cabLink, sourceLink;
-    juce::TextButton loadIR { "Load IR..." }, loadNam { "Load NAM..." }, audio { "Audio settings" },
+    juce::TextButton loadIR { "Load IR..." }, loadNam { "Load NAM..." }, audio { "Audio settings" }, report { "Copy report" },
                      tune { "Tuner" }, down { "-" }, up { "+" }, reset { "Reset" };
     std::unique_ptr<juce::FileChooser> chooser;
     juce::String message;

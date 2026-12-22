@@ -127,7 +127,9 @@ void AmpProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::MidiBuffer
         }
         else mono.copyFrom (0, 0, buf, ins > 1 ? juce::jmin (ch, 1) : 0, pos, n);
 
-        inPeak = juce::jmax (inPeak.load(), mono.getMagnitude (0, 0, n));
+        const float level = mono.getMagnitude (0, 0, n);
+        inPeak = juce::jmax (inPeak.load(), level);
+        deadSeconds = level > 0 ? 0.0f : deadSeconds.load() + (float) (n / juce::jmax (1.0, getSampleRate()));
         tuner.push (mono.getReadPointer (0), n);
         clone.record (mono.getReadPointer (0), n);
         engine.process (mono.getWritePointer (0), n, s);

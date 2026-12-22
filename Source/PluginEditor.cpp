@@ -180,6 +180,8 @@ AmpPanel::AmpPanel (AmpProcessor& p) : proc (p), clonePanel (p)
     {
         audio.onClick = [] { if (auto* h = StandalonePluginHolder::getInstance()) h->showAudioSettingsDialog(); };
         addAndMakeVisible (audio);
+        report.onClick = [this] { inputHelp(); };
+        addChildComponent (report);
     }
    #endif
     for (auto& b : modeButtons) { b.getProperties().set ("caps", true); b.getProperties().set ("size", 13.5); }
@@ -375,12 +377,62 @@ void AmpPanel::timerCallback()
     }
     if (message.isNotEmpty() && Time::getMillisecondCounter() > messageUntil) message.clear();
 
+    const bool dead = checkInput();
+    if (dead != report.isVisible()) { report.setVisible (dead); repaint(); }
+
     // Rita bara om det som faktiskt ändrats: mätarna alltid, resten när något hänt.
     String state (message + "|" + String (transpose()) + String (cab.getSelectedId()) + String (source.getSelectedId()) + proc.fileName ("cabIR") + proc.fileName ("nam") + proc.fileName ("acousticIR") + String ((int) proc.tempo()));
     for (auto& d : pedals) { state << (int) d->button.getToggleState(); for (auto& k : d->knobs) state << k->name; }
     if (state != drawnState) { drawnState = state; repaint(); }
     else if (view == View::tuner) repaint (28, 108, W - 56, 188);
     else if (view == View::amp) for (size_t i : { (size_t) 0, (size_t) 6 }) repaint (knobs[i].getX(), knobs[i].getBottom() + 20, knobs[i].getWidth(), 20);
+}
+
+// Kommer det inget alls från ljudkortet? Då syns en rad med hjälp i stället för att det bara är tyst.
+bool AmpPanel::checkInput()
+{
+   #if HAS_STANDALONE
+    if (auto* h = proc.wrapperType == AudioProcessor::wrapperType_Standalone ? StandalonePluginHolder::getInstance() : nullptr)
+    {
+        inputMuted = (bool) h->getMuteInputValue().getValue();
+        report.setButtonText (inputMuted ? "Unmute" : "Copy report");
+        return proc.deadSeconds > 3.0f && h->deviceManager.getCurrentAudioDevice() != nullptr;
+    }
+   #endif
+    return false;
+}
+
+void AmpPanel::inputHelp()
+{
+   #if HAS_STANDALONE
+    auto* h = StandalonePluginHolder::getInstance();
+    if (h == nullptr) return;
+    if (inputMuted) { h->getMuteInputValue().setValue (false); proc.deadSeconds = 0; return; }
+
+    auto& m = h->deviceManager; const auto s = m.getAudioDeviceSetup();
+    String t; t << "RIGFORM " << JucePlugin_VersionString << ", " << SystemStats::getOperatingSystemName() << newLine
+                << "Type: " << m.getCurrentAudioDeviceType() << newLine;
+    if (auto* d = m.getCurrentAudioDevice())
+    {
+        String sizes, rates;
+        for (int b : d->getAvailableBufferSizes()) sizes << b << " ";
+        for (double r : d->getAvailableSampleRates()) rates << r << " ";
+        t << "Device: " << d->getName() << newLine
+          << "Inputs: " << d->getInputChannelNames().joinIntoString (", ") << newLine
+          << "Active inputs: " << d->getActiveInputChannels().toString (2) << " (chosen " << s.inputChannels.toString (2) << ")" << newLine
+          << "Outputs: " << d->getOutputChannelNames().joinIntoString (", ") << newLine
+          << "Active outputs: " << d->getActiveOutputChannels().toString (2) << newLine
+          << "Rate: " << d->getCurrentSampleRate() << " of " << rates << newLine
+          << "Buffer: " << d->getCurrentBufferSizeSamples() << " of " << sizes << newLine
+          << "Bits: " << d->getCurrentBitDepth() << ", dropouts: " << d->getXRunCount() << newLine
+          << "Last error: " << d->getLastError() << newLine;
+    }
+    for (auto* type : m.getAvailableDeviceTypes())
+        t << type->getTypeName() << ": " << type->getDeviceNames (true).joinIntoString (", ") << newLine;
+    t << "Input silent for " << String (proc.deadSeconds.load(), 0) << " s, guitar input setting " << (int) proc.params.getRawParameterValue ("channel")->load() << newLine;
+    SystemClipboard::copyTextToClipboard (t);
+    showNotice ("Report copied. Paste it in a message.");
+   #endif
 }
 
 void AmpPanel::browse (const String& title, const String& folder, const String& types, std::function<String (const File&)> load)
@@ -473,6 +525,12 @@ void AmpPanel::paint (Graphics& g)
     g.setColour (ui::border); g.fillRect (28, 576, W - 56, 1);
     g.setColour (ui::secondary); g.setFont (ui::label (11)); g.drawText ("TEMPO", 28, 590, 60, 32, Justification::centredLeft);
     const int left = follow.isVisible() ? 300 : 242;
+    if (message.isEmpty() && report.isVisible())
+    {
+        g.setColour (ui::error); g.setFont (ui::font (13, ui::Type::semibold));
+        g.drawFittedText (inputMuted ? "The guitar input is muted." : "No signal from the sound card. Check Audio settings and close other music programs.",
+                          left, 586, 580 - left, 40, Justification::centredLeft, 2, 0.85f);
+    }
     if (message.isNotEmpty())
     {
         g.setColour (messageIsError ? ui::error : ui::success); g.setFont (ui::font (13, ui::Type::semibold));
@@ -486,6 +544,7 @@ void AmpPanel::paint (Graphics& g)
 void AmpPanel::resized()
 {
     audio.setBounds (W - 28 - 112, 16, 112, 32);
+    report.setBounds (588, 590, 98, 32);
     tune.setBounds (audio.isVisible() ? W - 28 - 112 - 8 - 68 : W - 28 - 68, 16, 68, 32);
     const int x = tune.getX() - 16;
     save.setBounds (x - 56, 16, 56, 32); nextPreset.setBounds (x - 56 - 8 - 30, 16, 30, 32);

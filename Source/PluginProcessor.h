@@ -62,6 +62,7 @@ public:
     Tuner tuner;
     std::atomic<bool> tunerOn { false };     // stämapparaten öppen = tyst ut
     std::atomic<float> inPeak { 0 }, outPeak { 0 };
+    std::atomic<float> deadSeconds { 0 };       // hur länge ingången varit exakt noll (ett ljudkort som lever brusar alltid lite)
     static constexpr int customCab = 4, noCab = 5;
 
 private:
