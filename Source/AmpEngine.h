@@ -3,12 +3,13 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include "InputTools.h"
 #include "NamAmp.h"
 
 // ============================================================================
 //  LJUDMOTORN
 //  Gitarren går igenom samma steg som en riktig rigg:
-//  ingång -> distsion (rör) -> bas/mid/diskant/presence -> slutsteg -> kabinett -> volym
+//  ingång -> gate -> transponering -> distorsion (rör) -> bas/mid/diskant/presence -> slutsteg -> kabinett -> volym
 //  Motorn vet inget om knappar eller fönster. Då kan kloningen (steg 3)
 //  köra samma motor på en inspelning utan att något spelas upp.
 // ============================================================================
@@ -20,6 +21,8 @@ struct AmpSettings
     AmpMode mode = AmpMode::rhythm;
     float gain = 5, bass = 5, mid = 5, treble = 5, presence = 5;   // rattar 0-10
     float inputDb = 0, outputDb = 0;
+    float gate = 0;           // 0 = av
+    int transpose = 0;        // halvtoner
     bool cabOn = true;
     bool useNam = false;      // true = använd inladdad .nam-förstärkare
 };
@@ -96,6 +99,8 @@ public:
         cab.prepare (spec);
         acoustic.prepare (spec);
         nam.prepare (sr, block);
+        gate.prepare (sr);
+        transposer.prepare (sr);
         for (auto* s : { &inGain, &outGain }) s->reset (sr, 0.03);
         for (auto& s : knobs) s = -1;
         dc.highPass (sr, 18, 0.7);
@@ -119,6 +124,9 @@ public:
 private:
     void processBlock (float* x, int n, const AmpSettings& s)
     {
+        // Gaten lyssnar före allt annat och sitter före disten, så att bruset aldrig förstärks.
+        gate.process (x, n, s.mode == AmpMode::piezo ? 0.0f : s.gate);
+        transposer.process (x, n, s.transpose);
         inGain.setTargetValue (juce::Decibels::decibelsToGain (s.inputDb));
         for (int i = 0; i < n; ++i) x[i] *= inGain.getNextValue();
 
@@ -242,6 +250,8 @@ private:
         toneDirty = true; tightFor = -1;
     }
 
+    NoiseGate gate;
+    Transposer transposer;
     static constexpr float irMakeup = 4.0f;
     struct Stage { double lp = 0, dc = 0; };
     double sr = 48000, osr = 384000, toneRate = 0;

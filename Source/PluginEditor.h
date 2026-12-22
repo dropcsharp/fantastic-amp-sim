@@ -14,11 +14,11 @@ public:
     juce::Font getComboBoxFont (juce::ComboBox&) override { return juce::Font (juce::FontOptions (15.0f)); }
 };
 
-// Själva panelen. Ritas alltid i 920x540 och skalas sedan till fönstret.
+// Själva panelen. Ritas alltid i 920x600 och skalas sedan till fönstret.
 class AmpPanel : public juce::Component, public juce::FileDragAndDropTarget, private juce::Timer
 {
 public:
-    static constexpr int W = 920, H = 540;
+    static constexpr int W = 920, H = 600;
     explicit AmpPanel (AmpProcessor&);
     ~AmpPanel() override;
     void paint (juce::Graphics&) override;
@@ -36,6 +36,10 @@ private:
     };
     void timerCallback() override;
     void updateMode();
+    void showTuner (bool);
+    void drawTuner (juce::Graphics&, juce::Rectangle<float>);
+    void stepTranspose (int);
+    int transpose() const { return juce::roundToInt (proc.params.getRawParameterValue ("transpose")->load()); }
     void browse (const juce::String& title, const juce::String& folder, const juce::String& types, std::function<juce::String (const juce::File&)>);
     void showResult (const juce::String& error);
     void meter (juce::Graphics&, juce::Rectangle<float>, float level) const;
@@ -43,15 +47,18 @@ private:
 
     AmpProcessor& proc;
     AmpLook look;
-    std::array<Knob, 7> knobs;
+    std::array<Knob, 8> knobs;
     std::array<juce::TextButton, 4> modeButtons;
     juce::ComboBox channel, cab, source;
     std::unique_ptr<APVTS::ComboBoxAttachment> channelLink, cabLink, sourceLink;
-    juce::TextButton loadIR { "Load IR..." }, loadNam { "Load NAM..." }, audio { "Audio settings" };
+    juce::TextButton loadIR { "Load IR..." }, loadNam { "Load NAM..." }, audio { "Audio settings" },
+                     tune { "Tuner" }, down { "-" }, up { "+" }, reset { "Reset" };
     std::unique_ptr<juce::FileChooser> chooser;
     juce::String message;
     juce::uint32 messageUntil = 0;
-    int shownMode = -1;
+    int shownMode = -1, tunerAge = 99;
+    Tuner::Reading reading;
+    float needle = 0;
     float inLevel = 0, outLevel = 0;
 };
 

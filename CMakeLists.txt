@@ -1,6 +1,6 @@
 # Receptet som talar om hur programmet byggs, samma recept på Mac, Windows och Linux.
 cmake_minimum_required(VERSION 3.24)
-project(FantasticAmpSim VERSION 0.1.1 LANGUAGES C CXX)
+project(FantasticAmpSim VERSION 0.2.0 LANGUAGES C CXX)
 if(APPLE)
   enable_language(OBJC OBJCXX)
 endif()

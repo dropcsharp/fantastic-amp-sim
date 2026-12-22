@@ -40,6 +40,8 @@ public:
     static juce::File userFolder (const juce::String& sub);
 
     juce::AudioProcessorValueTreeState params;
+    Tuner tuner;
+    std::atomic<bool> tunerOn { false };     // stämapparaten öppen = tyst ut
     std::atomic<float> inPeak { 0 }, outPeak { 0 };
     static constexpr int customCab = 4, noCab = 5;
 
@@ -52,6 +54,7 @@ private:
     juce::AudioBuffer<float> mono;
     juce::File cabFile;
     int loadedCab = -1;
-    std::atomic<float> *mode, *gain, *bass, *mid, *treble, *presence, *input, *output, *channel, *cab, *source;
+    std::atomic<float> *mode, *gain, *bass, *mid, *treble, *presence, *input, *output, *channel, *cab, *source, *gate, *transpose;
+    float mute = 1;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (AmpProcessor)
 };

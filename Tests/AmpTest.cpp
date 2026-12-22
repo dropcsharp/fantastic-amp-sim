@@ -49,7 +49,7 @@ int main (int argc, char** argv)
     const File wav (File::getCurrentWorkingDirectory().getChildFile (argv[1])), namFile (File::getCurrentWorkingDirectory().getChildFile (argv[2]));
     const char* names[] = { "Piezo", "Clean", "Rhythm", "Lead" };
     auto p = std::make_unique<AmpProcessor>();
-    set (*p, "output", 0);
+    set (*p, "output", 0); set (*p, "gate", 0);
     for (double sr : { 44100.0, 48000.0, 96000.0 })
     {
         auto di = readWav (wav, sr);
@@ -142,6 +142,47 @@ int main (int argc, char** argv)
             for (int k = 0; k < 60; ++k) { b.clear(); for (int i = 0; i < 128; ++i) b.setSample (1, i, 0.2f * std::sin ((k * 128 + i) * 0.05f)); p->processBlock (b, m); peak = jmax (peak, b.getMagnitude (0, 128)); }
             check (ch == 0 ? peak < 1e-3f : peak > 0.01f, "input " + String (ch + 1) + " " + String (peak));
         }
+    }
+    // Stämapparat: kända toner, från låg A till hög e
+    for (double sr : { 44100.0, 48000.0, 96000.0 })
+        for (double hz : { 55.0, 61.74, 82.41, 110.0, 146.83, 196.0, 246.94, 329.63, 659.26, 85.0 })
+        {
+            Tuner t; t.prepare (sr);
+            std::vector<float> s ((size_t) sr);
+            for (size_t i = 0; i < s.size(); ++i) { const double w = MathConstants<double>::twoPi * hz * (double) i / sr; s[i] = (float) (0.02 * std::sin (w) + 0.03 * std::sin (2 * w + 1) + 0.015 * std::sin (3 * w + 2)); }
+            t.push (s.data(), (int) s.size());
+            const auto r = t.analyse(); const double err = r.valid ? 1200 * std::log2 (r.hz / hz) : 999;
+            check (std::abs (err) < 1.5, "stamapparat " + String (hz) + " Hz fel " + String (err, 2) + " cent");
+        }
+    // Transponering: rätt tonhöjd, rent, och snabbt anslag
+    for (int st : { -12, -7, -5, -2, -1, 1, 2, 5, 12 })
+    {
+        const double sr = 48000, hz = 110; Transposer t; t.prepare (sr);
+        std::vector<float> s ((size_t) sr * 3, 0.0f);
+        for (size_t i = 9600; i < s.size(); ++i) { const double u = (double) (i - 9600) / sr, w = MathConstants<double>::twoPi * hz * u; s[i] = (float) (0.2 * std::exp (-u) * (std::sin (w) + 0.5 * std::sin (1.5 * w) + 0.4 * std::sin (2 * w) + 0.2 * std::sin (3 * w))); }
+        const auto t0 = Time::getMillisecondCounterHiRes(); double worst = 0;
+        for (size_t i = 0; i < s.size(); i += 128) { const auto a = Time::getMillisecondCounterHiRes(); t.process (s.data() + i, (int) jmin ((size_t) 128, s.size() - i), st); worst = jmax (worst, Time::getMillisecondCounterHiRes() - a); }
+        const double cpu = (Time::getMillisecondCounterHiRes() - t0) / 30;
+        size_t first = 9600; while (first < s.size() && std::abs (s[first]) < 0.02f) ++first;
+        // hur stor del av energin ligger på de rätta tonerna?
+        dsp::FFT fft (16); std::vector<float> f (131072, 0.0f); double good = 0, all = 0;
+        for (int i = 0; i < 65536; ++i) f[(size_t) i] = s[(size_t) i + 40000] * (0.5f - 0.5f * std::cos (MathConstants<float>::twoPi * (float) i / 65536));
+        fft.performFrequencyOnlyForwardTransform (f.data());
+        for (int k = 20; k < 32768; ++k)
+        { const double e = (double) f[(size_t) k] * f[(size_t) k], fr = k * sr / 65536 / (hz * std::pow (2.0, st / 12.0)); all += e;
+          for (double h : { 1.0, 1.5, 2.0, 3.0 }) if (std::abs (1200 * std::log2 (fr / h)) < 35) { good += e; break; } }
+        const double ms = (double) (first - 9600) / sr * 1000;
+        std::cout << "Transponera " << String (st).paddedLeft (' ', 3) << ": ratt ton " << String (100 * good / all, 1) << "%  anslag " << String (ms, 1) << " ms  cpu " << String (cpu, 2) << "%  varsta block " << String (worst, 2) << " ms\n";
+        check (good / all > 0.9 && ms < 35, "transponering " + String (st));
+    }
+    // Noise gate: brus bort, toner kvar
+    {
+        Random rnd (1); NoiseGate g; g.prepare (48000); std::vector<float> s (96000);
+        for (size_t i = 0; i < s.size(); ++i) s[i] = 0.0002f * (rnd.nextFloat() - 0.5f) + (i > 24000 && i < 48000 ? 0.05f * std::sin ((float) i * 0.02f) : 0.0f);
+        const auto in = s; g.process (s.data(), (int) s.size(), 3.0f);
+        auto rms = [] (const std::vector<float>& v, size_t a, size_t b) { double e = 0; for (auto i = a; i < b; ++i) e += v[i] * v[i]; return std::sqrt (e / (double) (b - a)); };
+        check (rms (s, 80000, 96000) < 0.01 * rms (in, 80000, 96000), "gate stanger");
+        check (rms (s, 24500, 47000) > 0.99 * rms (in, 24500, 47000), "gate slapper igenom");
     }
     std::cout << (fails ? "TEST MISSLYCKADES\n" : "ALLA TESTER OK\n");
     p.reset();

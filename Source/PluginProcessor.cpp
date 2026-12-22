@@ -17,6 +17,8 @@ static APVTS::ParameterLayout makeParams()
     l.add (std::make_unique<C> (id ("channel"), "Guitar input", juce::StringArray { "Input 1", "Input 2", "Input 1+2" }, 0));
     l.add (std::make_unique<C> (id ("cab"), "Cab", juce::StringArray { "4x12 Modern", "4x12 Vintage", "2x12 Combo", "1x12 Small", "Custom IR", "No cab" }, 0));
     l.add (std::make_unique<C> (id ("source"), "Amp source", juce::StringArray { "Built-in", "NAM file" }, 0));
+    l.add (std::make_unique<F> (id ("gate"), "Gate", juce::NormalisableRange<float> (0, 10, 0.01f), 3.0f));
+    l.add (std::make_unique<juce::AudioParameterInt> (id ("transpose"), "Transpose", -12, 12, 0));
     return l;
 }
 
@@ -28,7 +30,7 @@ AmpProcessor::AmpProcessor()
 {
     auto p = [this] (const char* id) { return params.getRawParameterValue (id); };
     mode = p ("mode"); gain = p ("gain"); bass = p ("bass"); mid = p ("mid"); treble = p ("treble"); presence = p ("presence");
-    input = p ("input"); output = p ("output"); channel = p ("channel"); cab = p ("cab"); source = p ("source");
+    input = p ("input"); output = p ("output"); channel = p ("channel"); cab = p ("cab"); source = p ("source"); gate = p ("gate"); transpose = p ("transpose");
     for (auto* id : reloadIds) params.addParameterListener (id, this);
 }
 
@@ -49,6 +51,7 @@ void AmpProcessor::prepareToPlay (double sampleRate, int maxBlock)
 {
     mono.setSize (1, juce::jmax (16, maxBlock));
     engine.prepare (sampleRate, maxBlock);
+    tuner.prepare (sampleRate);
     loadedCab = -1;
     refresh();
 }
@@ -64,6 +67,8 @@ void AmpProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::MidiBuffer
     s.inputDb = *input; s.outputDb = *output;
     s.cabOn = (int) cab->load() != noCab;
     s.useNam = *source > 0.5f;
+    s.gate = *gate;
+    s.transpose = juce::roundToInt (transpose->load());
 
     for (int pos = 0; pos < total; pos += mono.getNumSamples())
     {
@@ -78,7 +83,11 @@ void AmpProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::MidiBuffer
         else mono.copyFrom (0, 0, buf, ins > 1 ? juce::jmin (ch, 1) : 0, pos, n);
 
         inPeak = juce::jmax (inPeak.load(), mono.getMagnitude (0, 0, n));
+        tuner.push (mono.getReadPointer (0), n);
         engine.process (mono.getWritePointer (0), n, s);
+        const float target = tunerOn ? 0.0f : 1.0f;
+        mono.applyGainRamp (0, 0, n, mute, target);
+        mute = target;
         outPeak = juce::jmax (outPeak.load(), mono.getMagnitude (0, 0, n));
         for (int c = 0; c < buf.getNumChannels(); ++c) buf.copyFrom (c, pos, mono, 0, 0, n);
     }

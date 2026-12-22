@@ -6,6 +6,7 @@ Made by Lindberg Digital.
 | Fil | Vad den gör |
 |---|---|
 | `Source/AmpEngine.h` | Ljudet: dist, EQ, kabinett |
+| `Source/InputTools.h` | Noise gate, transponering, stämapparat |
 | `Source/NamAmp.*` | Spelar upp `.nam`-filer |
 | `Source/PluginProcessor.*` | Kopplar rattarna till ljudet, laddar filer |
 | `Source/PluginEditor.*` | Hur det ser ut |
@@ -13,7 +14,8 @@ Made by Lindberg Digital.
 
 ## Plan
 1. [x] Ampar, rattar, IR och NAM
-2. [ ] Pedaler, presets, stämapparat, noise gate, transponering
+2. [x] Noise gate, stämapparat, transponering
+   [ ] Pedaler och presets
 3. [ ] Kloning
 4. [ ] Post-processor (kompressor, limiter, EQ)
 5. [ ] Slutlig design
