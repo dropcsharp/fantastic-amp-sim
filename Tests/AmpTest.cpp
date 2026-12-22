@@ -301,7 +301,7 @@ int main (int argc, char** argv)
             const auto& c = q.clone.versions[(size_t) v].setting;
             std::cout << "Klon " << v + 1 << ": " << c.name() << " gain " << c.gain << " comp " << c.comp << " reverb " << c.reverbMix << " master " << c.master << "  klangfel mot lat " << String (diff (f, t), 2) << " dB, mot forhandslyssning " << String (diff (f, g), 2) << " dB\n";
             check (diff (f, t) < 1.5, "klonen matchar i pluginet");
-            if (argc > 6) { File o (File::getCurrentWorkingDirectory().getChildFile (argv[6] + String (v + 1) + ".wav")); o.deleteFile(); AudioBuffer<float> st (2, di.getNumSamples()); st.copyFrom (0, 0, r.audio, 0, 0, st.getNumSamples()); st.copyFrom (1, 0, r.right, 0, 0, st.getNumSamples()); st.applyGain (0.13f / jmax (1e-5f, r.rms)); WavAudioFormat wf; std::unique_ptr<AudioFormatWriter> w (wf.createWriterFor (new FileOutputStream (o), 48000, 2, 24, {}, 0)); w->writeFromAudioSampleBuffer (st, 0, st.getNumSamples()); }
+            if (argc > 6) { File o (File::getCurrentWorkingDirectory().getChildFile (String (argv[6]) + String (v + 1) + String (".wav"))); o.deleteFile(); AudioBuffer<float> st (2, di.getNumSamples()); st.copyFrom (0, 0, r.audio, 0, 0, st.getNumSamples()); st.copyFrom (1, 0, r.right, 0, 0, st.getNumSamples()); st.applyGain (0.13f / jmax (1e-5f, r.rms)); WavAudioFormat wf; std::unique_ptr<AudioFormatWriter> w (wf.createWriterFor (new FileOutputStream (o), 48000, 2, 24, {}, 0)); w->writeFromAudioSampleBuffer (st, 0, st.getNumSamples()); }
         }
     }
     std::cout << (fails ? "TEST MISSLYCKADES\n" : "ALLA TESTER OK\n");
