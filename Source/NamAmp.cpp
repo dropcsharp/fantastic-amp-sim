@@ -29,7 +29,14 @@ struct NamAmp::Model
     float level = 1;
 };
 
-NamAmp::NamAmp() { juce::ignoreUnused (keepNamTypes[0]); }
+NamAmp::NamAmp()
+{
+    // "volatile" tvingar kompilatorn att verkligen läsa varje rad i listan ovan.
+    // Utan det stryks listan, och då går inga .nam-filer att ladda.
+    static const void* volatile sink = nullptr;
+    for (auto* type : keepNamTypes) sink = type;
+    juce::ignoreUnused (sink);
+}
 NamAmp::~NamAmp() = default;
 
 std::unique_ptr<NamAmp::Model> NamAmp::make (const juce::File& f) const

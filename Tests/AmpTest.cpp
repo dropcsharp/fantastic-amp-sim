@@ -89,6 +89,18 @@ int main (int argc, char** argv)
             std::cout << "NAM sr " << sr << " block " << block << " rms" << db (r.rms) << " peak" << db (r.peak) << " cpu " << String (r.cpu, 1) << "%  latency " << p->getLatencySamples() << "\n";
         }
     }
+    // Alla sorters .nam-filer ska gå att ladda och ge ljud (även nya A2-formatet)
+    {
+        const auto di = readWav (wav, 48000);
+        for (const auto& f : namFile.getParentDirectory().findChildFiles (File::findFiles, false, "*.nam"))
+        {
+            const auto e = p->loadNam (f);
+            const auto r = e.isEmpty() ? run (*p, di, 48000, 128) : RunResult { 0, 0, false, 0, {} };
+            check (e.isEmpty() && r.finite && r.rms > 1e-5f, f.getFileName() + ": " + e);
+            std::cout << "Laddar " << f.getFileName().paddedRight (' ', 30) << " rms" << db (r.rms) << " cpu " << String (r.cpu, 1) << "%\n";
+        }
+        p->loadNam (namFile);
+    }
     // Trasiga filer ska ge fel, inte krasch
     auto bad = File::createTempFile (".nam"); bad.replaceWithText ("{ not json");
     check (p->loadNam (bad).isNotEmpty(), "trasig nam");

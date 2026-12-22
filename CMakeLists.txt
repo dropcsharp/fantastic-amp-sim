@@ -1,6 +1,6 @@
 # Receptet som talar om hur programmet byggs, samma recept på Mac, Windows och Linux.
 cmake_minimum_required(VERSION 3.24)
-project(FantasticAmpSim VERSION 0.1.0 LANGUAGES C CXX)
+project(FantasticAmpSim VERSION 0.1.1 LANGUAGES C CXX)
 if(APPLE)
   enable_language(OBJC OBJCXX)
 endif()
@@ -38,40 +38,45 @@ juce_add_plugin(FantasticAmpSim
 
 file(GLOB NAM_SOURCES CONFIGURE_DEPENDS ${namcore_SOURCE_DIR}/NAM/*.cpp ${namcore_SOURCE_DIR}/NAM/wavenet/*.cpp)
 
-target_sources(FantasticAmpSim PRIVATE
-  Source/PluginProcessor.cpp Source/PluginEditor.cpp Source/NamAmp.cpp ${NAM_SOURCES})
-
-set(NAM_INCLUDES
+# NAM byggs som ett eget bibliotek som både programmet och testet använder,
+# så att testet hittar samma fel som du skulle göra.
+add_library(namamp STATIC ${NAM_SOURCES})
+target_include_directories(namamp SYSTEM PUBLIC
   ${namcore_SOURCE_DIR} ${namcore_SOURCE_DIR}/NAM ${namcore_SOURCE_DIR}/Dependencies/eigen
   ${namcore_SOURCE_DIR}/Dependencies/nlohmann ${namcore_SOURCE_DIR}/Dependencies/AudioDSPTools)
-target_include_directories(FantasticAmpSim SYSTEM PRIVATE ${NAM_INCLUDES})
+target_compile_definitions(namamp PUBLIC NAM_SAMPLE_FLOAT NAM_ENABLE_A2_FAST
+  $<$<PLATFORM_ID:Windows>:NOMINMAX WIN32_LEAN_AND_MEAN _USE_MATH_DEFINES>)
+set_target_properties(namamp PROPERTIES POSITION_INDEPENDENT_CODE ON CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+if(MSVC)
+  target_compile_options(namamp PRIVATE /bigobj /utf-8)
+endif()
+
+target_sources(FantasticAmpSim PRIVATE
+  Source/PluginProcessor.cpp Source/PluginEditor.cpp Source/NamAmp.cpp)
 
 target_compile_definitions(FantasticAmpSim PUBLIC
   JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0
   JUCE_DISPLAY_SPLASH_SCREEN=0
   JUCE_ASIO=1                       # snabb ljuddrivrutin på Windows (Focusrite ASIO)
-  JUCE_MODAL_LOOPS_PERMITTED=0
-  NAM_SAMPLE_FLOAT NAM_ENABLE_A2_FAST
-  $<$<PLATFORM_ID:Windows>:NOMINMAX WIN32_LEAN_AND_MEAN _USE_MATH_DEFINES>)
+  JUCE_MODAL_LOOPS_PERMITTED=0)
 
 if(MSVC)
   target_compile_options(FantasticAmpSim PRIVATE /bigobj /utf-8)
 endif()
 
 target_link_libraries(FantasticAmpSim
-  PRIVATE juce::juce_audio_utils juce::juce_dsp
+  PRIVATE namamp juce::juce_audio_utils juce::juce_dsp
   PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_lto_flags)
 
 # Automatiskt ljudtest (körs av datorn, inte av dig).
 option(BUILD_AMP_TESTS "Bygg ljudtestet" OFF)
 if(BUILD_AMP_TESTS)
   juce_add_console_app(AmpTest PRODUCT_NAME AmpTest)
-  target_sources(AmpTest PRIVATE Tests/AmpTest.cpp Source/PluginProcessor.cpp Source/PluginEditor.cpp Source/NamAmp.cpp ${NAM_SOURCES})
-  target_include_directories(AmpTest SYSTEM PRIVATE ${NAM_INCLUDES})
-  target_compile_definitions(AmpTest PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 NAM_SAMPLE_FLOAT NAM_ENABLE_A2_FAST
-    AMP_TEST=1 JucePlugin_VersionString="test" $<$<PLATFORM_ID:Windows>:NOMINMAX WIN32_LEAN_AND_MEAN _USE_MATH_DEFINES>)
+  target_sources(AmpTest PRIVATE Tests/AmpTest.cpp Source/PluginProcessor.cpp Source/PluginEditor.cpp Source/NamAmp.cpp)
+  target_compile_definitions(AmpTest PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
+    AMP_TEST=1 JucePlugin_VersionString="test")
   if(MSVC)
     target_compile_options(AmpTest PRIVATE /bigobj /utf-8)
   endif()
-  target_link_libraries(AmpTest PRIVATE juce::juce_audio_utils juce::juce_dsp juce::juce_recommended_config_flags)
+  target_link_libraries(AmpTest PRIVATE namamp juce::juce_audio_utils juce::juce_dsp juce::juce_recommended_config_flags)
 endif()
