@@ -14,11 +14,11 @@ public:
     juce::Font getComboBoxFont (juce::ComboBox&) override { return juce::Font (juce::FontOptions (15.0f)); }
 };
 
-// Själva panelen. Ritas alltid i 920x600 och skalas sedan till fönstret.
+// Själva panelen. Ritas alltid i 920x650 och skalas sedan till fönstret.
 class AmpPanel : public juce::Component, public juce::FileDragAndDropTarget, private juce::Timer
 {
 public:
-    static constexpr int W = 920, H = 600;
+    static constexpr int W = 920, H = 650;
     explicit AmpPanel (AmpProcessor&);
     ~AmpPanel() override;
     void paint (juce::Graphics&) override;
@@ -39,6 +39,11 @@ private:
     void showTuner (bool);
     void drawTuner (juce::Graphics&, juce::Rectangle<float>);
     void stepTranspose (int);
+    void refreshPresets();
+    void choosePreset (int id);
+    void nudgePreset (int);
+    void savePreset (bool confirm);
+    void showNotice (const juce::String&);
     int transpose() const { return juce::roundToInt (proc.params.getRawParameterValue ("transpose")->load()); }
     void browse (const juce::String& title, const juce::String& folder, const juce::String& types, std::function<juce::String (const juce::File&)>);
     void showResult (const juce::String& error);
@@ -49,12 +54,29 @@ private:
     AmpLook look;
     std::array<Knob, 8> knobs;
     std::array<juce::TextButton, 4> modeButtons;
+
+    // En pedal: fotknapp med namnet på, plus en till tre rattar.
+    struct Pedal
+    {
+        juce::Rectangle<int> area; juce::Colour colour;
+        AmpLook look;
+        juce::TextButton button;
+        std::unique_ptr<APVTS::ButtonAttachment> link;
+        std::vector<std::unique_ptr<Knob>> knobs;
+    };
+    std::vector<std::unique_ptr<Pedal>> pedals;
+    juce::ComboBox presets;
+    juce::TextEditor presetName;
+    juce::TextButton prevPreset { "<" }, nextPreset { ">" }, save { "Save" };
+    juce::StringArray userNames;
+    juce::String shownPreset;
     juce::ComboBox channel, cab, source;
     std::unique_ptr<APVTS::ComboBoxAttachment> channelLink, cabLink, sourceLink;
     juce::TextButton loadIR { "Load IR..." }, loadNam { "Load NAM..." }, audio { "Audio settings" },
                      tune { "Tuner" }, down { "-" }, up { "+" }, reset { "Reset" };
     std::unique_ptr<juce::FileChooser> chooser;
     juce::String message;
+    bool messageIsError = true;
     juce::uint32 messageUntil = 0;
     int shownMode = -1, tunerAge = 99;
     Tuner::Reading reading;

@@ -19,7 +19,13 @@ SOM PLUGIN (valfritt)
    Windows: lagg .vst3 i C:\Program Files\Common Files\VST3
    Mac: lagg .vst3 i /Library/Audio/Plug-Ins/VST3 och .component i /Library/Audio/Plug-Ins/Components
 
+HORS DIN RENA GITARR VID SIDAN OM?
+   Stang av Direct Monitor pa Focusrite-kortet. Da skickar det inte gitarren rakt ut i horlurarna.
+
+PRESETS
+   Save sparar allt i Dokument/Dropcsharp Amp Sim. Kopiera hela den mappen till en
+   annan dator for att dela dina ljud, inklusive IR och NAM.
+
 EGNA LJUD
    Dra en IR (.wav) eller forstarkare (.nam) rakt in i fonstret.
-   Filerna laddas fran sin plats, sa flytta dem inte efterat.
-   Tips: spara dem i Dokument/Dropcsharp Amp Sim.
+   Nar du sparar ett preset laggs en kopia av filen i var mapp.

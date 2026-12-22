@@ -1,7 +1,22 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include "Presets.h"
 
 using APVTS = juce::AudioProcessorValueTreeState;
+
+struct PedalParam { const char* id; const char* name; float lo, hi, def; };
+static const std::vector<PedalParam>& pedalParams()      // samma ordning som i pedalSettings() nedan
+{
+    static const std::vector<PedalParam> p {
+        {"comp_on","Compressor",0,1,0}, {"comp_amt","Comp Amount",0,10,5}, {"comp_lvl","Comp Level",0,10,5},
+        {"wah_on","Auto-Wah",0,1,0}, {"wah_sens","Wah Sens",0,10,5}, {"wah_q","Wah Peak",0,10,5},
+        {"drv_on","Overdrive",0,1,0}, {"drv_gain","Overdrive Drive",0,10,4}, {"drv_tone","Overdrive Tone",0,10,5}, {"drv_lvl","Overdrive Level",0,10,5},
+        {"bst_on","Boost",0,1,0}, {"bst_db","Boost dB",0,20,6},
+        {"cho_on","Chorus",0,1,0}, {"cho_rate","Chorus Rate",0,10,3}, {"cho_depth","Chorus Depth",0,10,5}, {"cho_mix","Chorus Mix",0,10,5},
+        {"dly_on","Delay",0,1,0}, {"dly_time","Delay Time ms",40,1200,380}, {"dly_fb","Delay Repeats",0,10,4}, {"dly_mix","Delay Mix",0,10,3},
+        {"rev_on","Reverb",0,1,0}, {"rev_size","Reverb Size",0,10,5}, {"rev_tone","Reverb Tone",0,10,5}, {"rev_mix","Reverb Mix",0,10,3} };
+    return p;
+}
 
 static APVTS::ParameterLayout makeParams()
 {
@@ -19,6 +34,15 @@ static APVTS::ParameterLayout makeParams()
     l.add (std::make_unique<C> (id ("source"), "Amp source", juce::StringArray { "Built-in", "NAM file" }, 0));
     l.add (std::make_unique<F> (id ("gate"), "Gate", juce::NormalisableRange<float> (0, 10, 0.01f), 3.0f));
     l.add (std::make_unique<juce::AudioParameterInt> (id ("transpose"), "Transpose", -12, 12, 0));
+    // Pedalerna: "_on" är fotknappen, resten är rattar.
+    for (auto& d : pedalParams())
+        if (juce::String (d.id).endsWith ("_on")) l.add (std::make_unique<juce::AudioParameterBool> (id (d.id), d.name, false));
+        else
+        {
+            juce::NormalisableRange<float> r (d.lo, d.hi, d.hi > 100 ? 1.0f : 0.01f);
+            if (d.hi > 100) r.setSkewForCentre (350);
+            l.add (std::make_unique<F> (id (d.id), d.name, r, d.def));
+        }
     return l;
 }
 
@@ -31,7 +55,10 @@ AmpProcessor::AmpProcessor()
     auto p = [this] (const char* id) { return params.getRawParameterValue (id); };
     mode = p ("mode"); gain = p ("gain"); bass = p ("bass"); mid = p ("mid"); treble = p ("treble"); presence = p ("presence");
     input = p ("input"); output = p ("output"); channel = p ("channel"); cab = p ("cab"); source = p ("source"); gate = p ("gate"); transpose = p ("transpose");
+    for (auto& d : pedalParams()) pedal.push_back (p (d.id));
     for (auto* id : reloadIds) params.addParameterListener (id, this);
+    params.state.setProperty ("preset", "Default", nullptr);
+    clean = currentValues();
 }
 
 AmpProcessor::~AmpProcessor()
@@ -50,6 +77,9 @@ bool AmpProcessor::isBusesLayoutSupported (const BusesLayout& l) const
 void AmpProcessor::prepareToPlay (double sampleRate, int maxBlock)
 {
     mono.setSize (1, juce::jmax (16, maxBlock));
+    right.setSize (1, juce::jmax (16, maxBlock));
+    post.prepare (sampleRate);
+    outGain.reset (sampleRate, 0.03);
     engine.prepare (sampleRate, maxBlock);
     tuner.prepare (sampleRate);
     loadedCab = -1;
@@ -64,7 +94,9 @@ void AmpProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::MidiBuffer
     AmpSettings s;
     s.mode = (AmpMode) (int) mode->load();
     s.gain = *gain; s.bass = *bass; s.mid = *mid; s.treble = *treble; s.presence = *presence;
-    s.inputDb = *input; s.outputDb = *output;
+    s.inputDb = *input; 
+    s.pedals = pedalSettings();
+    outGain.setTargetValue (juce::Decibels::decibelsToGain (output->load()));
     s.cabOn = (int) cab->load() != noCab;
     s.useNam = *source > 0.5f;
     s.gate = *gate;
@@ -85,11 +117,24 @@ void AmpProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::MidiBuffer
         inPeak = juce::jmax (inPeak.load(), mono.getMagnitude (0, 0, n));
         tuner.push (mono.getReadPointer (0), n);
         engine.process (mono.getWritePointer (0), n, s);
-        const float target = tunerOn ? 0.0f : 1.0f;
-        mono.applyGainRamp (0, 0, n, mute, target);
+        // Från och med här är ljudet i stereo.
+        right.copyFrom (0, 0, mono, 0, 0, n);
+        auto *L = mono.getWritePointer (0), *R = right.getWritePointer (0);
+        post.process (L, R, n, s.pedals);
+        const float target = tunerOn ? 0.0f : 1.0f, step = (target - mute) / (float) n;
+        for (int i = 0; i < n; ++i)
+        {
+            mute += step;
+            const float g = outGain.getNextValue() * mute;
+            L[i] = AmpEngine::safety (L[i] * g);
+            R[i] = AmpEngine::safety (R[i] * g);
+        }
         mute = target;
         outPeak = juce::jmax (outPeak.load(), mono.getMagnitude (0, 0, n));
-        for (int c = 0; c < buf.getNumChannels(); ++c) buf.copyFrom (c, pos, mono, 0, 0, n);
+        if (buf.getNumChannels() == 1)      // monospår: blanda ihop båda sidorna
+        { buf.copyFrom (0, pos, mono.getReadPointer (0), n, 0.5f); buf.addFrom (0, pos, right, 0, 0, n, 0.5f); }
+        else
+            for (int c = 0; c < buf.getNumChannels(); ++c) buf.copyFrom (c, pos, c == 1 ? right : mono, 0, 0, n);
     }
 }
 
@@ -140,8 +185,159 @@ juce::String AmpProcessor::loadNam (const juce::File& f)
     params.state.setProperty ("nam", f.getFullPathName(), nullptr);
     auto* p = params.getParameter ("source");
     p->setValueNotifyingHost (1.0f);
+
+    // Hela riggar har redan ett kabinett inspelat. Två kabinett i rad låter burkigt.
+    const auto gear = engine.nam.gearType().toLowerCase();
+    auto* c = params.getParameter ("cab");
+    if (gear.contains ("cab") || gear.contains ("rig") || gear.contains ("combo"))
+    {
+        if ((int) cab->load() != noCab)
+        {
+            c->setValueNotifyingHost (c->convertTo0to1 ((float) noCab));
+            cabTurnedOffByNam = true;
+            notice = "This file already includes a cab, so Cab was set to No cab.";
+        }
+    }
+    else
+    {
+        if (cabTurnedOffByNam && (int) cab->load() == noCab) c->setValueNotifyingHost (c->convertTo0to1 (0.0f));
+        cabTurnedOffByNam = false;
+        if (gear == "pedal") notice = "This is a pedal, not an amp, so it sounds close to your dry guitar.";
+    }
     refresh();
     return {};
+}
+
+// ---------------------------------------------------------------- pedaler och presets
+PedalSettings AmpProcessor::pedalSettings() const
+{
+    PedalSettings s; size_t k = 0;
+    auto on = [&] { return pedal[k++]->load() > 0.5f; };
+    auto v = [&] { return pedal[k++]->load(); };
+    s.comp = on(); s.compAmount = v(); s.compLevel = v();
+    s.wah = on(); s.wahSens = v(); s.wahPeak = v();
+    s.drive = on(); s.driveGain = v(); s.driveTone = v(); s.driveLevel = v();
+    s.boost = on(); s.boostDb = v();
+    s.chorus = on(); s.chorusRate = v(); s.chorusDepth = v(); s.chorusMix = v();
+    s.delay = on(); s.delayMs = v(); s.delayRepeats = v(); s.delayMix = v();
+    s.reverb = on(); s.reverbSize = v(); s.reverbTone = v(); s.reverbMix = v();
+    return s;
+}
+
+// Uttag och ingångsnivå hör till gitarren och ljudkortet, inte till ljudet.
+static bool belongsToPreset (const juce::String& id) { return id != "channel" && id != "input"; }
+
+AmpProcessor::Values AmpProcessor::currentValues() const
+{
+    Values v;
+    for (auto* p : getParameters())
+        if (auto* q = dynamic_cast<juce::RangedAudioParameter*> (p); q != nullptr && belongsToPreset (q->paramID))
+            v.push_back ({ q->paramID, q->convertFrom0to1 (q->getValue()) });
+    return v;
+}
+
+void AmpProcessor::applyValues (const Values& values)
+{
+    for (auto* p : getParameters())
+        if (auto* q = dynamic_cast<juce::RangedAudioParameter*> (p); q != nullptr && belongsToPreset (q->paramID))
+        {
+            float v = q->getDefaultValue();
+            for (auto& [id, value] : values) if (id == q->paramID) v = q->convertTo0to1 (value);
+            q->setValueNotifyingHost (v);
+        }
+    cabTurnedOffByNam = false;
+    loadedCab = -1;
+    refresh();
+    clean = currentValues();
+}
+
+bool AmpProcessor::presetChanged() const
+{
+    const auto now = currentValues();
+    for (size_t i = 0; i < now.size() && i < clean.size(); ++i)
+        if (std::abs (now[i].second - clean[i].second) > 0.006f) return true;
+    return false;
+}
+
+void AmpProcessor::loadFactoryPreset (int index)
+{
+    const auto& f = factoryPresets()[(size_t) index];
+    Values v;
+    for (auto& [id, value] : f.values) v.push_back ({ id, value });
+    applyValues (v);
+    params.state.setProperty ("preset", f.name, nullptr);
+}
+
+juce::StringArray AmpProcessor::userPresets() const
+{
+    juce::StringArray names;
+    for (auto& f : userFolder ("Presets").findChildFiles (juce::File::findFiles, false, "*.xml")) names.add (f.getFileNameWithoutExtension());
+    names.sortNatural();
+    return names;
+}
+
+// Lägger en kopia av IR/NAM-filen i vår mapp, så att ljudet funkar även om originalet flyttas.
+juce::File AmpProcessor::keepCopy (const juce::String& path, const char* folder) const
+{
+    const juce::File from (path);
+    const auto to = userFolder (folder).getChildFile (from.getFileName());
+    if (to == from || ! from.existsAsFile()) return from;
+    if (to.existsAsFile()) return to.hasIdenticalContentTo (from) ? to : from;     // skriv aldrig över någon annans fil
+    return from.copyFileTo (to) ? to : from;
+}
+
+// Hittar filen även om presetet kommer från en annan dator.
+juce::File AmpProcessor::findFile (const juce::String& path, const char* folder)
+{
+    if (juce::File::isAbsolutePath (path) && juce::File (path).existsAsFile()) return juce::File (path);
+    return userFolder (folder).getChildFile (path.replaceCharacter ('\\', '/').fromLastOccurrenceOf ("/", false, false));
+}
+
+struct FileSlot { const char* key; const char* folder; };
+static const FileSlot fileSlots[] = { { "cabIR", "IRs" }, { "acousticIR", "IRs" }, { "nam", "Amps" } };
+
+juce::String AmpProcessor::savePreset (const juce::String& wanted)
+{
+    const auto name = juce::File::createLegalFileName (wanted.trim()).substring (0, 60).trim();
+    if (name.isEmpty()) return "Give the preset a name first.";
+    juce::XmlElement xml ("PRESET");
+    for (auto& [id, value] : currentValues()) xml.setAttribute (juce::Identifier (id), (double) value);
+    for (auto& slot : fileSlots)
+        if (const auto path = params.state.getProperty (slot.key).toString(); path.isNotEmpty())
+        {
+            const auto f = keepCopy (path, slot.folder);
+            params.state.setProperty (slot.key, f.getFullPathName(), nullptr);
+            xml.setAttribute (juce::Identifier (juce::String ("file_") + slot.key), f.getFullPathName());
+        }
+    if (! xml.writeTo (userFolder ("Presets").getChildFile (name + ".xml"))) return "Couldn't save the preset.";
+    params.state.setProperty ("preset", name, nullptr);
+    clean = currentValues();
+    return {};
+}
+
+juce::String AmpProcessor::loadUserPreset (const juce::String& name)
+{
+    const auto xml = juce::parseXML (userFolder ("Presets").getChildFile (name + ".xml"));
+    if (xml == nullptr || ! xml->hasTagName ("PRESET")) return "Couldn't read this preset.";
+    juce::StringArray missing;
+    // Filerna först, rattarna sist. Då bestämmer presetet, inte filerna.
+    for (auto& slot : fileSlots)
+    {
+        const auto path = xml->getStringAttribute (juce::String ("file_") + slot.key);
+        if (path.isEmpty()) continue;
+        const auto f = findFile (path, slot.folder);
+        const juce::String key (slot.key);
+        if (key == "nam" && engine.nam.isLoaded() && engine.nam.file() == f) continue;
+        const auto e = key == "nam" ? loadNam (f) : key == "cabIR" ? loadCabIR (f) : loadAcousticIR (f);
+        if (e.isNotEmpty()) missing.add (f.getFileName());
+    }
+    Values v;
+    for (int i = 0; i < xml->getNumAttributes(); ++i)
+        if (! xml->getAttributeName (i).startsWith ("file_")) v.push_back ({ xml->getAttributeName (i), (float) xml->getAttributeValue (i).getDoubleValue() });
+    applyValues (v);
+    notice.clear();
+    params.state.setProperty ("preset", name, nullptr);
+    return missing.isEmpty() ? juce::String() : "Missing file: " + missing.joinIntoString (", ");
 }
 
 juce::String AmpProcessor::fileName (const char* key) const
@@ -181,15 +377,17 @@ void AmpProcessor::setStateInformation (const void* data, int size)
     auto xml = getXmlFromBinary (data, size);
     if (xml == nullptr || ! xml->hasTagName (params.state.getType())) return;
     params.replaceState (juce::ValueTree::fromXml (*xml));
-    const float wantedSource = *source;
+    const auto wanted = currentValues();
     if (auto p = params.state.getProperty ("acousticIR").toString(); p.isNotEmpty()) loadAcousticIR (p);
     if (auto p = params.state.getProperty ("nam").toString(); p.isNotEmpty())
     {
         loadNam (p);
-        params.getParameter ("source")->setValueNotifyingHost (wantedSource);
+        applyValues (wanted);
+        notice.clear();
     }
     loadedCab = -1;
     refresh();
+    clean = currentValues();
 }
 
 juce::AudioProcessorEditor* AmpProcessor::createEditor() { return new AmpEditor (*this); }

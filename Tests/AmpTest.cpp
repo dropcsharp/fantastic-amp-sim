@@ -19,7 +19,7 @@ static AudioBuffer<float> readWav (const File& f, double sr)
 }
 static void set (AmpProcessor& p, const char* id, float v) { auto* q = p.params.getParameter (id); q->setValueNotifyingHost (q->convertTo0to1 (v)); }
 
-struct RunResult { float peak, rms; bool finite; double cpu; AudioBuffer<float> audio; };
+struct RunResult { float peak, rms; bool finite; double cpu; AudioBuffer<float> audio, right; };
 static RunResult run (AmpProcessor& p, const AudioBuffer<float>& di, double sr, int block)
 {
     p.setPlayConfigDetails (2, 2, sr, block);
@@ -27,14 +27,14 @@ static RunResult run (AmpProcessor& p, const AudioBuffer<float>& di, double sr, 
     Thread::sleep (120);        // IR:en laddas i bakgrunden
     MidiBuffer m; AudioBuffer<float> b (2, block);
     for (int i = 0; i < 40; ++i) { b.clear(); p.processBlock (b, m); }
-    RunResult r { 0, 0, true, 0, AudioBuffer<float> (1, di.getNumSamples()) };
-    r.audio.clear();
+    RunResult r { 0, 0, true, 0, AudioBuffer<float> (1, di.getNumSamples()), AudioBuffer<float> (1, di.getNumSamples()) };
+    r.audio.clear(); r.right.clear();
     const auto t0 = Time::getMillisecondCounterHiRes();
     for (int pos = 0; pos + block <= di.getNumSamples(); pos += block)
     {
         for (int c = 0; c < 2; ++c) b.copyFrom (c, 0, di, 0, pos, block);
         p.processBlock (b, m);
-        r.audio.copyFrom (0, pos, b, 0, 0, block);
+        r.audio.copyFrom (0, pos, b, 0, 0, block); r.right.copyFrom (0, pos, b, 1, 0, block);
     }
     r.cpu = (Time::getMillisecondCounterHiRes() - t0) / (1000.0 * di.getNumSamples() / sr) * 100;
     for (int i = 0; i < di.getNumSamples(); ++i) r.finite &= std::isfinite (r.audio.getSample (0, i));
@@ -95,8 +95,9 @@ int main (int argc, char** argv)
         for (const auto& f : namFile.getParentDirectory().findChildFiles (File::findFiles, false, "*.nam"))
         {
             const auto e = p->loadNam (f);
-            const auto r = e.isEmpty() ? run (*p, di, 48000, 128) : RunResult { 0, 0, false, 0, {} };
+            const auto r = e.isEmpty() ? run (*p, di, 48000, 128) : RunResult { 0, 0, false, 0, {}, {} };
             check (e.isEmpty() && r.finite && r.rms > 1e-5f, f.getFileName() + ": " + e);
+            check (r.rms > 0.04f && r.peak <= 1.0f, f.getFileName() + " ar for svag");
             std::cout << "Laddar " << f.getFileName().paddedRight (' ', 30) << " rms" << db (r.rms) << " cpu " << String (r.cpu, 1) << "%\n";
         }
         p->loadNam (namFile);
@@ -183,6 +184,62 @@ int main (int argc, char** argv)
         auto rms = [] (const std::vector<float>& v, size_t a, size_t b) { double e = 0; for (auto i = a; i < b; ++i) e += v[i] * v[i]; return std::sqrt (e / (double) (b - a)); };
         check (rms (s, 80000, 96000) < 0.01 * rms (in, 80000, 96000), "gate stanger");
         check (rms (s, 24500, 47000) > 0.99 * rms (in, 24500, 47000), "gate slapper igenom");
+    }
+    // Pedaler: var och en ska märkas, vara stabil och inte knäppa på och av
+    p = std::make_unique<AmpProcessor>();
+    {
+        const double sr = 48000; auto di = readWav (wav, sr); di.applyGain (0.35f / di.getMagnitude (0, di.getNumSamples()));
+        set (*p, "mode", 1); set (*p, "gate", 0);
+        const auto ref = run (*p, di, sr, 128);
+        const char* ids[] = { "comp_on", "wah_on", "drv_on", "bst_on", "cho_on", "dly_on", "rev_on" };
+        for (auto* id : ids)
+        {
+            set (*p, id, 1);
+            const auto r = run (*p, di, sr, 128); set (*p, id, 0);
+            double e = 0, d = 0, w = 0, a = 0;
+            for (int i = 0; i < di.getNumSamples(); ++i) { const double x = ref.audio.getSample (0, i), y = r.audio.getSample (0, i), z = r.right.getSample (0, i); e += x * x; d += (x - y) * (x - y); w += (y - z) * (y - z); a += y * y; }
+            std::cout << "Pedal " << String (id).paddedRight (' ', 8) << " rms" << db (r.rms) << " (utan" << db (ref.rms) << ") peak" << db (r.peak) << "  andring " << String (std::sqrt (d / e), 2) << "  stereo " << String (std::sqrt (w / a), 2) << "  cpu " << String (r.cpu, 1) << "%\n";
+            check (r.finite && std::sqrt (d / e) > 0.05, id);
+        }
+        for (auto* q : p->getParameters()) if (auto* z = dynamic_cast<RangedAudioParameter*> (q); z->paramID.containsChar ('_')) z->setValueNotifyingHost (1.0f);
+        const auto all = run (*p, di, sr, 128);
+        std::cout << "Alla pedaler pa max: peak" << db (all.peak) << "  cpu " << String (all.cpu, 1) << "%\n";
+        check (all.finite && all.peak <= 1, "alla pedaler pa max");
+        // Tystnad efteråt: klingar det ut i stället för att skena?
+        AudioBuffer<float> b (2, 128); MidiBuffer m; for (auto* id : ids) set (*p, id, 0); set (*p, "dly_fb", 5); set (*p, "rev_size", 5);
+        for (int k = 0; k < 48000 * 14 / 128; ++k) { b.clear(); p->processBlock (b, m); }
+        check (b.getMagnitude (0, 128) < 1e-3f, "ekot dor ut " + String (b.getMagnitude (0, 128)));
+        // Knäpp-test: trampa pedaler medan en mjuk ton ligger på
+        p->loadFactoryPreset (0); set (*p, "mode", 0); p->prepareToPlay (sr, 128); double ph = 0; float last = 0, jumpMax = 0;
+        for (int k = 0; k < 1500; ++k)
+        {
+            if (k > 100 && k % 100 == 0) { auto* id = ids[(k / 100) % 7]; set (*p, id, *p->params.getRawParameterValue (id) > 0.5f ? 0.0f : 1.0f); }
+            for (int i = 0; i < 128; ++i) { ph += MathConstants<double>::twoPi * 110 / sr; b.setSample (0, i, (float) (0.05 * std::sin (ph))); b.setSample (1, i, 0); }
+            p->processBlock (b, m);
+            for (int i = 0; i < 128; ++i) { const float y = b.getSample (0, i); if (k > 20) jumpMax = jmax (jumpMax, std::abs (y - last)); last = y; }
+        }
+        std::cout << "Storsta hopp nar pedaler trampas: " << jumpMax << "\n";
+        check (jumpMax < 0.03f, "pedal knapper");
+    }
+    // Presets: spara, ändra, ladda tillbaka, och flytta till "en annan dator"
+    {
+        const String name ("Test Å Ö " + String (Random::getSystemRandom().nextInt (99999)));
+        const auto file = AmpProcessor::userFolder ("Presets").getChildFile (name + ".xml");
+        const auto amp = File::getSpecialLocation (File::tempDirectory).getChildFile ("fas test amp.nam"); namFile.copyFileTo (amp);
+        check (p->loadNam (amp).isEmpty(), "preset nam");
+        set (*p, "mode", 3); set (*p, "gain", 8.2f); set (*p, "dly_on", 1); set (*p, "dly_time", 512); set (*p, "transpose", -2);
+        check (p->presetChanged(), "andring syns");
+        check (p->savePreset (name).isEmpty() && file.existsAsFile() && ! p->presetChanged(), "spara preset");
+        amp.deleteFile();       // originalet försvinner, kopian ska användas
+        file.replaceWithText (file.loadFileAsString().replace (AmpProcessor::userFolder ("Amps").getFullPathName() + File::getSeparatorString(), "C:\\Users\\bror\\Amps\\"));
+        AmpProcessor q;
+        const auto e = q.loadUserPreset (name);
+        auto get = [&] (const char* id) { return q.params.getRawParameterValue (id)->load(); };
+        check (e.isEmpty() && q.fileName ("nam") == "fas test amp", "preset pa annan dator: " + e);
+        check (std::abs (get ("gain") - 8.2f) < 0.02f && std::abs (get ("dly_time") - 512) < 2 && get ("dly_on") > 0.5f && (int) get ("mode") == 3 && get ("source") > 0.5f && get ("transpose") == -2, "preset varden");
+        check (q.presetName() == name && ! q.presetChanged(), "preset namn");
+        for (int i = 0; i < 8; ++i) { q.loadFactoryPreset (i); auto di = readWav (wav, 48000); di.applyGain (0.35f / di.getMagnitude (0, di.getNumSamples())); const auto r = run (q, di, 48000, 128); std::cout << "Preset " << q.presetName().paddedRight (' ', 16) << " rms" << db (r.rms) << " peak" << db (r.peak) << "\n"; check (r.finite && r.rms > 0.01f, "fabrikspreset"); }
+        file.deleteFile(); AmpProcessor::userFolder ("Amps").getChildFile ("fas test amp.nam").deleteFile();
     }
     std::cout << (fails ? "TEST MISSLYCKADES\n" : "ALLA TESTER OK\n");
     p.reset();

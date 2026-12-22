@@ -37,6 +37,15 @@ public:
     juce::String fileName (const char* key) const;
     void refresh();      // laddar rätt kabinett och uppdaterar fördröjningen
 
+    // Presets: varje sparat ljud är en egen fil i mappen Presets.
+    juce::StringArray userPresets() const;
+    juce::String savePreset (const juce::String& name);
+    juce::String loadUserPreset (const juce::String& name);
+    void loadFactoryPreset (int index);
+    juce::String presetName() const { return params.state.getProperty ("preset").toString(); }
+    bool presetChanged() const;
+    juce::String takeNotice() { auto n = notice; notice.clear(); return n; }
+
     static juce::File userFolder (const juce::String& sub);
 
     juce::AudioProcessorValueTreeState params;
@@ -50,8 +59,21 @@ private:
     void handleAsyncUpdate() override { refresh(); }
     juce::String checkIR (const juce::File&) const;
 
+    using Values = std::vector<std::pair<juce::String, float>>;
+    void applyValues (const Values&);
+    Values currentValues() const;
+    juce::File keepCopy (const juce::String& path, const char* folder) const;
+    static juce::File findFile (const juce::String& path, const char* folder);
+    PedalSettings pedalSettings() const;
+
     AmpEngine engine;
-    juce::AudioBuffer<float> mono;
+    PostPedals post;
+    juce::SmoothedValue<float> outGain { 1.0f };
+    juce::AudioBuffer<float> mono, right;
+    juce::String notice;
+    bool cabTurnedOffByNam = false;
+    Values clean;       // rattarna som de stod när ljudet laddades
+    std::vector<std::atomic<float>*> pedal;
     juce::File cabFile;
     int loadedCab = -1;
     std::atomic<float> *mode, *gain, *bass, *mid, *treble, *presence, *input, *output, *channel, *cab, *source, *gate, *transpose;

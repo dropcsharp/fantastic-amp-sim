@@ -1,7 +1,9 @@
 #include "NamAmp.h"
 #include <cstring>
+#include <fstream>
 #include <iostream>
 #include <vector>
+#include "json.hpp"
 #include "NAM/get_dsp.h"
 #include "NAM/convnet.h"
 #include "NAM/container.h"
@@ -27,6 +29,7 @@ struct NamAmp::Model
     std::unique_ptr<::dsp::ResamplingContainer<float, 1, 12>> resampler;   // bara om ljudkortet kör annan hastighet
     std::vector<float> out;
     float level = 1;
+    juce::String gear;
 };
 
 NamAmp::NamAmp()
@@ -38,6 +41,38 @@ NamAmp::NamAmp()
     juce::ignoreUnused (sink);
 }
 NamAmp::~NamAmp() = default;
+
+// Många filer saknar uppgift om volym, och då kan de bli så svaga att man hör sin
+// egen direktsignal i stället. Vi spelar därför ett testackord genom varje amp och mäter själva.
+static float measureLevel (nam::DSP& net, double rate)
+{
+    constexpr int B = 256;
+    net.Reset (rate, B);
+    std::vector<float> in ((size_t) B), out ((size_t) B);
+    const int total = (int) (rate * 0.6) / B * B;
+    double sum = 0; int count = 0;
+    // Lyssna bara på det som hörs genom en gitarrhögtalare (80 till 5000 Hz)
+    juce::IIRFilter hp1, hp2, lp1, lp2;
+    for (auto* f : { &hp1, &hp2 }) f->setCoefficients (juce::IIRCoefficients::makeHighPass (rate, 80));
+    for (auto* f : { &lp1, &lp2 }) f->setCoefficients (juce::IIRCoefficients::makeLowPass (rate, 5000));
+    for (int pos = 0; pos < total; pos += B)
+    {
+        for (int i = 0; i < B; ++i)
+        {
+            const double t = std::fmod ((pos + i) / rate, 0.3);
+            double y = 0;
+            for (double f : { 110.0, 164.8, 220.0 }) for (int h = 1; h <= 8; ++h) y += std::sin (6.283185307 * f * h * t + h * h) / (h * h) * std::exp (-t * (3 + h));
+            in[(size_t) i] = (float) (0.13 * y);
+        }
+        float* a[] = { in.data() }; float* b[] = { out.data() };
+        net.process (a, b, B);
+        for (auto* f : { &hp1, &hp2, &lp1, &lp2 }) f->processSamples (out.data(), B);
+        if (pos > total / 6) for (float v : out) { sum += (double) v * v; ++count; }
+    }
+    const double rms = std::sqrt (sum / juce::jmax (1, count));
+    if (! std::isfinite (rms) || rms < 1e-7) return 1.0f;
+    return juce::jlimit (0.01f, 100.0f, (float) (0.15 / rms));
+}
 
 std::unique_ptr<NamAmp::Model> NamAmp::make (const juce::File& f) const
 {
@@ -58,10 +93,21 @@ std::unique_ptr<NamAmp::Model> NamAmp::make (const juce::File& f) const
         m->resampler->Reset (sr, block);
         inner = (int) std::ceil (block * rate / sr) + 8;
     }
+    m->level = measureLevel (*m->net, rate);
     m->net->Reset (rate, inner);
     m->out.assign ((size_t) block, 0.0f);
-    if (m->net->HasLoudness())      // alla ampar ska spela ungefär lika starkt
-        m->level = juce::jlimit (0.05f, 20.0f, (float) std::pow (10.0, (-18.0 - m->net->GetLoudness()) / 20.0));
+    try     // står det i filen om det är en amp, en pedal eller en hel rigg?
+    {
+       #if JUCE_WINDOWS
+        std::ifstream in (std::filesystem::path (f.getFullPathName().toWideCharPointer()));
+       #else
+        std::ifstream in (f.getFullPathName().toRawUTF8());
+       #endif
+        const auto j = nlohmann::json::parse (in);
+        if (j.contains ("metadata") && j["metadata"].is_object() && j["metadata"].contains ("gear_type") && j["metadata"]["gear_type"].is_string())
+            m->gear = juce::String (j["metadata"]["gear_type"].get<std::string>());
+    }
+    catch (const std::exception&) {}
     return m;
 }
 
@@ -79,6 +125,7 @@ juce::String NamAmp::load (const juce::File& f)
     {
         auto fresh = make (f);          // tungt jobb utanför låset, så ljudet inte hackar
         const int lat = fresh->resampler ? fresh->resampler->GetLatency() : 0;
+        gear = fresh->gear;
         { const juce::SpinLock::ScopedLockType l (lock); std::swap (model, fresh); }
         current = f; latency = lat; loaded = true;
         return {};

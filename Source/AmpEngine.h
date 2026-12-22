@@ -5,11 +5,12 @@
 #include <cmath>
 #include "InputTools.h"
 #include "NamAmp.h"
+#include "Pedals.h"
 
 // ============================================================================
 //  LJUDMOTORN
 //  Gitarren går igenom samma steg som en riktig rigg:
-//  ingång -> gate -> transponering -> distorsion (rör) -> bas/mid/diskant/presence -> slutsteg -> kabinett -> volym
+//  ingång -> gate -> transponering -> pedaler -> distorsion (rör) -> bas/mid/diskant/presence -> slutsteg -> kabinett -> volym
 //  Motorn vet inget om knappar eller fönster. Då kan kloningen (steg 3)
 //  köra samma motor på en inspelning utan att något spelas upp.
 // ============================================================================
@@ -20,7 +21,8 @@ struct AmpSettings
 {
     AmpMode mode = AmpMode::rhythm;
     float gain = 5, bass = 5, mid = 5, treble = 5, presence = 5;   // rattar 0-10
-    float inputDb = 0, outputDb = 0;
+    float inputDb = 0;
+    PedalSettings pedals;
     float gate = 0;           // 0 = av
     int transpose = 0;        // halvtoner
     bool cabOn = true;
@@ -101,7 +103,8 @@ public:
         nam.prepare (sr, block);
         gate.prepare (sr);
         transposer.prepare (sr);
-        for (auto* s : { &inGain, &outGain }) s->reset (sr, 0.03);
+        pedals.prepare (sr, block);
+        inGain.reset (sr, 0.03);
         for (auto& s : knobs) s = -1;
         dc.highPass (sr, 18, 0.7);
         dc.reset();
@@ -121,6 +124,13 @@ public:
             processBlock (x + pos, juce::jmin (block, n - pos), s);
     }
 
+    // Skydd för öron och högtalare: rundar av toppar över -2 dB, går aldrig över 0 dB.
+    static float safety (float y)
+    {
+        const float a = std::abs (y), t = 0.8f;
+        return a <= t ? y : std::copysign (t + (1 - t) * std::tanh ((a - t) / (1 - t)), y);
+    }
+
 private:
     void processBlock (float* x, int n, const AmpSettings& s)
     {
@@ -129,6 +139,8 @@ private:
         transposer.process (x, n, s.transpose);
         inGain.setTargetValue (juce::Decibels::decibelsToGain (s.inputDb));
         for (int i = 0; i < n; ++i) x[i] *= inGain.getNextValue();
+
+        pedals.process (x, n, s.pedals);
 
         // Byte av ampläge: börja från tystnad och tona in, annars smäller det.
         const int modeKey = (int) s.mode * 2 + (s.useNam && nam.isLoaded() ? 1 : 0);
@@ -162,22 +174,14 @@ private:
             if (s.cabOn) { cab.process (ctx); audio.multiplyBy (irMakeup * (float) std::sqrt (48000.0 / sr)); }
         }
 
-        outGain.setTargetValue (juce::Decibels::decibelsToGain (s.outputDb));
         const float fadeStep = 1.0f / (float) (sr * 0.02);
         for (int i = 0; i < n; ++i)
         {
             fade = juce::jmin (1.0f, fade + fadeStep);
-            float y = (float) dc.process (x[i]) * outGain.getNextValue() * fade;
+            float y = (float) dc.process (x[i]) * fade;
             if (! std::isfinite (y)) { y = 0; resetFilters(); dc.reset(); }
-            x[i] = safety (y);
+            x[i] = y;
         }
-    }
-
-    // Skydd för öron och högtalare: rundar av toppar över -2 dB, går aldrig över 0 dB.
-    static float safety (float y)
-    {
-        const float a = std::abs (y), t = 0.8f;
-        return a <= t ? y : std::copysign (t + (1 - t) * std::tanh ((a - t) / (1 - t)), y);
     }
 
     void tubeAmp (juce::dsp::AudioBlock<float>& audio, AmpMode mode)
@@ -252,6 +256,7 @@ private:
 
     NoiseGate gate;
     Transposer transposer;
+    PrePedals pedals;
     static constexpr float irMakeup = 4.0f;
     struct Stage { double lp = 0, dc = 0; };
     double sr = 48000, osr = 384000, toneRate = 0;
@@ -261,7 +266,7 @@ private:
     std::array<float, 5> knobs {};
     std::array<Stage, 4> stage;
     Biquad tight, lo, mi, hi, pr, dc;
-    juce::SmoothedValue<float> inGain { 1.0f }, outGain { 1.0f };
+    juce::SmoothedValue<float> inGain { 1.0f };
     juce::dsp::Oversampling<float> os { 1, 3, juce::dsp::Oversampling<float>::filterHalfBandPolyphaseIIR, true };
 };
 
