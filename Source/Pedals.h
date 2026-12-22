@@ -18,6 +18,7 @@ struct PedalSettings
     int wahMode = 0;                 // 0 = känner av anslaget, 1 = svänger själv (Auto), 2 = fast läge
     bool delayTape = false, delayPing = false, doubler = false;
     float doubleSpread = 7, doubleLoose = 4;
+    float wahHz = 0, chorusHz = 0;   // över 0 = styrs av låtens tempo i stället för ratten
 };
 
 // Tonar in och ut en pedal, så att det inte knäpper när man trampar på den.
@@ -28,6 +29,13 @@ struct Switch
     bool idle (bool on) const { return ! on && v <= 0; }
     float next (bool on) { v = juce::jlimit (0.0f, 1.0f, v + (on ? step : -step)); return v; }
 };
+
+// Notvärden för BPM-synk. Längden räknas i fjärdedelar.
+struct NoteValue { const char* name; float beats; };
+inline const std::array<NoteValue, 8> delayNotes {{ {"1/16",.25f}, {"1/8T",1/3.f}, {"1/8",.5f}, {"1/4T",2/3.f}, {"1/8D",.75f}, {"1/4",1}, {"1/4D",1.5f}, {"1/2",2} }};
+inline const std::array<NoteValue, 7> sweepNotes {{ {"4 bars",16}, {"2 bars",8}, {"1 bar",4}, {"1/2",2}, {"1/4",1}, {"1/8",.5f}, {"1/16",.25f} }};
+template <size_t N> const NoteValue& noteFor (const std::array<NoteValue, N>& list, float knob01)     // rattens läge väljer notvärde
+{ return list[(size_t) juce::jlimit (0, (int) N - 1, juce::roundToInt (knob01 * (float) (N - 1)))]; }
 
 class PrePedals
 {
@@ -69,7 +77,7 @@ public:
             {
                 const float a = std::abs (x[i]);
                 wahEnv += (a > wahEnv ? at : rel) * (a - wahEnv);
-                wahPhase += 0.25f * std::pow (24.0f, p.wahSens / 10) / (float) sr; if (wahPhase >= 1) wahPhase -= 1;
+                wahPhase += (p.wahHz > 0 ? p.wahHz : 0.25f * std::pow (24.0f, p.wahSens / 10)) / (float) sr; if (wahPhase >= 1) wahPhase -= 1;
                 const float want = p.wahMode == 0 ? 1 - std::exp (-wahEnv * sens) : p.wahMode == 1 ? 0.5f - 0.5f * std::cos (2 * pi * wahPhase) : p.wahSens / 10;
                 wahOpen += glide * (want - wahOpen);
                 const float open = wahOpen;
@@ -172,7 +180,7 @@ public:
         for (auto* s : { &swDouble, &swChorus, &swDelay, &swReverb }) s->prepare (sr);
         dbl.make ((int) (sr * 0.08)); dblTime = dblAim = dblNow = 0; dblCount = 0; tapeAmt = pingAmt = 0; wow = flutter = 0; hum = {};
         for (auto& l : cho) l.make ((int) (sr * 0.05));
-        for (auto& l : dly) l.make ((int) (sr * 1.3));
+        for (auto& l : dly) l.make ((int) (sr * 3.2));
         static const float ms[] = { 29.7f, 34.3f, 39.1f, 44.9f, 50.3f, 56.9f, 62.3f, 69.7f }, dms[] = { 4.7f, 7.3f, 11.9f, 16.1f };
         for (size_t k = 0; k < 8; ++k) { len[k] = ms[k] * (float) sr / 1000; rev[k].make ((int) len[k] + 64); damp[k] = low[k] = 0; }
         for (size_t k = 0; k < 4; ++k) { dlen[k] = (int) (dms[k] * sr / 1000); diff[k].make (dlen[k] + 4); }
@@ -186,7 +194,7 @@ public:
         if (time < 0) time = wantTime;
         const float ta = 1 - std::exp (-1 / (float) (sr * 0.12)), dl = 1 - std::exp (-pi2 * 2600 / (float) sr), dd = 1 - std::exp (-pi2 * 9000 / (float) sr);
         const float hl = 1 - std::exp (-pi2 * 140 / (float) sr), da2 = 1 - std::exp (-1 / (float) (sr * 0.12));
-        const float rate = 0.12f * std::pow (22.0f, p.chorusRate / 10) / (float) sr;
+        const float rate = (p.chorusHz > 0 ? p.chorusHz : 0.12f * std::pow (22.0f, p.chorusRate / 10)) / (float) sr;
         const float depth = (0.0004f + p.chorusDepth * 0.00038f) * (float) sr, repeats = p.delayRepeats * 0.088f;
         const float rt = 0.5f * std::pow (12.0f, p.reverbSize / 10);       // efterklang i sekunder
         const float da = 1 - std::exp (-pi2 * 1400 * std::pow (7.0f, p.reverbTone / 10) / (float) sr);

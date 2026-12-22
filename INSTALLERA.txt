@@ -1,9 +1,9 @@
-DROPCSHARP'S FANTASTIC AMP SIM
+RIGFORM
 Made by Lindberg Digital
 
 KOM IGANG
 1. Packa upp hela zip-filen.
-2. Starta "Dropcsharps Fantastic Amp Sim".
+2. Starta "RIGFORM".
    Windows: om en bla ruta dyker upp, valj "Mer info" och "Kor anda".
    Mac: om den blockeras, ga till Systeminstallningar > Integritet och sakerhet > "Oppna anda".
 3. Klicka "Audio settings".
@@ -12,8 +12,8 @@ KOM IGANG
    Ta bort bocken vid "Mute audio input", annars hors inget.
    Buffer: borja pa 128 samples. Knastrar det, valj 256.
 4. Valj vilket uttag gitarren sitter i, langst ner till vanster.
-5. Spela hart och vrid upp gain pa ljudkortet tills INPUT-mataren ar gul
-   vid harda slag men aldrig rod.
+5. Spela hart och vrid upp gain pa ljudkortet tills INPUT-mataren nar
+   nastan hela vagen vid harda slag men aldrig blir rod.
 
 SOM PLUGIN (valfritt)
    Windows: lagg .vst3 i C:\Program Files\Common Files\VST3
@@ -28,7 +28,7 @@ KLONA ETT LJUD
    3. Klicka Clone it, jamfor versionerna och spara den basta med Save.
 
 PRESETS
-   Save sparar allt i Dokument/Dropcsharp Amp Sim. Kopiera hela den mappen till en
+   Save sparar allt i Dokument/RIGFORM. Kopiera hela den mappen till en
    annan dator for att dela dina ljud, inklusive IR och NAM.
 
 EGNA LJUD

@@ -30,7 +30,7 @@ int main (int argc, char** argv)
             ref = Cloner::mastered (ref, t.master); float lp = 0;
             if (t.noise > 0) for (float& v : ref) { const float w = rnd.nextFloat() - 0.5f; v += 0.004f * (w - lp); lp = w; }      // cymbalbrus
             std::cout << "FACIT "; show (k);
-            const auto r = c.run (ref, b, 0, {}); std::cout << "HITTAT"; show (r.best); std::cout << "       EQ-fel " << r.eqErrorDb << " dB\n";
+            const auto r = c.run (ref, b, 0, 0, {}); std::cout << "HITTAT"; show (r.best); std::cout << "       EQ-fel " << r.eqErrorDb << " dB\n";
         }
         return 0;
     }
@@ -62,9 +62,16 @@ int main (int argc, char** argv)
         }
         return 0;
     }
+    if (String (argv[1]) == "--wet")       // --wet in.wav läge gain ir.wav ut.wav : ampen + IR, för att träna en NAM-fil
+    {
+        Cloner::Candidate k; k.mode = (AmpMode) String (argv[3]).getIntValue(); k.gain = String (argv[4]).getFloatValue();
+        const auto h = load (argv[5]); AudioBuffer<float> ir (1, (int) h.size()); ir.copyFrom (0, 0, h.data(), (int) h.size());
+        const auto y = Cloner::convolve (c.render (load (argv[2]), k), ir);
+        saveWav (File::getCurrentWorkingDirectory().getChildFile (argv[6]), y.data(), (int) y.size()); return 0;
+    }
     Array<File> nams; if (argc > 4) nams = File::getCurrentWorkingDirectory().getChildFile (argv[4]).findChildFiles (File::findFiles, false, "*.nam");
     const auto t0 = Time::getMillisecondCounterHiRes();
-    auto r = c.run (load (argv[1]), load (argv[2]), 0, nams);
+    auto r = c.run (load (argv[1]), load (argv[2]), 0, 0, nams);
     if (r.error.isNotEmpty()) { std::cout << r.error << "\n"; return 1; }
     for (size_t i = 0; i < 8 && i < r.tried.size(); ++i) show (r.tried[i]);
     for (auto& v : r.versions) { std::cout << v.setting.label << ":"; show (v.setting); }

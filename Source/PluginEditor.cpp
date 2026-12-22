@@ -1,75 +1,12 @@
 #include "PluginEditor.h"
 #include "Presets.h"
+#include "BinaryData.h"
 #if JucePlugin_Build_Standalone && ! AMP_TEST
  #include <juce_audio_plugin_client/Standalone/juce_StandaloneFilterWindow.h>
  #define HAS_STANDALONE 1
 #endif
 
 using namespace juce;
-
-static const Colour ink (0xff141210), plate (0xffe9dfc8), plateText (0xff2b2621), dim (0xff9a9082), box (0xff26221e);
-static const Colour accents[] = { Colour (0xffc99a4b), Colour (0xff3fa796), Colour (0xffe8823a), Colour (0xffd6453d) };
-static Font font (float size, bool bold = false) { return Font (FontOptions (size, bold ? Font::bold : Font::plain)); }
-
-// ---------------------------------------------------------------- utseende
-AmpLook::AmpLook()
-{
-    setColour (ComboBox::textColourId, plate);
-    setColour (PopupMenu::backgroundColourId, box);
-    setColour (PopupMenu::textColourId, plate);
-    setColour (PopupMenu::highlightedBackgroundColourId, Colour (0xff4a4138));
-    setColour (PopupMenu::highlightedTextColourId, Colours::white);
-}
-
-void AmpLook::drawRotarySlider (Graphics& g, int x, int y, int w, int h, float pos, float start, float end, Slider&)
-{
-    auto r = Rectangle<int> (x, y, w, h).toFloat();
-    r = r.withSizeKeepingCentre (jmin (r.getWidth(), r.getHeight()), jmin (r.getWidth(), r.getHeight())).reduced (r.getWidth() < 60 ? 1.0f : 4.0f);
-    const bool small = r.getWidth() < 60;
-    const auto c = r.getCentre();
-    const float rad = r.getWidth() / 2, ang = start + pos * (end - start);
-    for (int i = 0; i <= 10; ++i)       // skalstreck
-    {
-        const float a = start + (float) i / 10 * (end - start);
-        g.setColour (i <= roundToInt (pos * 10) ? accent : dim.withAlpha (0.5f));
-        g.drawLine (Line<float> (c.getPointOnCircumference (rad - (small ? 3 : 5), a), c.getPointOnCircumference (rad, a)), small ? 1.5f : 2.0f);
-    }
-    auto body = r.reduced (small ? 5.0f : 9.0f);
-    g.setColour (Colours::black.withAlpha (0.3f));
-    g.fillEllipse (body.translated (0, 3));
-    g.setGradientFill (ColourGradient (Colour (0xff423b34), c.x, body.getY(), Colour (0xff1a1714), c.x, body.getBottom(), false));
-    g.fillEllipse (body);
-    g.setColour (Colour (0xff5b5248));
-    g.drawEllipse (body.reduced (0.75f), 1.5f);
-    const float br = body.getWidth() / 2;
-    g.setColour (Colours::white);
-    g.drawLine (Line<float> (c.getPointOnCircumference (br * 0.45f, ang), c.getPointOnCircumference (br - (small ? 2 : 4), ang)), small ? 2.5f : 3.5f);
-}
-
-void AmpLook::drawButtonBackground (Graphics& g, Button& b, const Colour&, bool over, bool down)
-{
-    auto r = b.getLocalBounds().toFloat().reduced (1);
-    const bool on = b.getToggleState();
-    g.setColour (on ? accent : (over || down ? box.brighter (0.15f) : box));
-    g.fillRoundedRectangle (r, 5);
-    if (! on) { g.setColour (Colour (0xff4a4138)); g.drawRoundedRectangle (r, 5, 1); }
-}
-
-void AmpLook::drawButtonText (Graphics& g, TextButton& b, bool, bool)
-{
-    g.setColour (b.getToggleState() ? ink : plate);
-    g.setFont (font (b.getWidth() < 50 && b.getClickingTogglesState() ? 10.0f : b.getHeight() < 26 ? 11.5f : b.getHeight() < 30 ? 13.5f : b.getClickingTogglesState() ? 17.0f : 14.5f, b.getClickingTogglesState()));
-    g.drawText (b.getButtonText(), b.getLocalBounds(), Justification::centred);
-}
-
-void AmpLook::drawComboBox (Graphics& g, int w, int h, bool, int, int, int, int, ComboBox&)
-{
-    auto r = Rectangle<float> (0, 0, (float) w, (float) h).reduced (1);
-    g.setColour (box); g.fillRoundedRectangle (r, 5);
-    g.setColour (Colour (0xff4a4138)); g.drawRoundedRectangle (r, 5, 1);
-    Path p; p.addTriangle (w - 21.0f, h / 2 - 3.0f, w - 11.0f, h / 2 - 3.0f, w - 16.0f, h / 2 + 4.0f);
-    g.setColour (accent); g.fillPath (p);
-}
 
 // ---------------------------------------------------------------- panelen
 AmpPanel::AmpPanel (AmpProcessor& p) : proc (p), clonePanel (p)
@@ -85,7 +22,7 @@ AmpPanel::AmpPanel (AmpProcessor& p) : proc (p), clonePanel (p)
         k.link = std::make_unique<APVTS::SliderAttachment> (proc.params, ids[i], k);
         k.setDoubleClickReturnValue (true, proc.params.getParameterRange (ids[i]).convertFrom0to1 (proc.params.getParameter (ids[i])->getDefaultValue()));
         k.setPopupDisplayEnabled (true, false, this);
-        k.setNumDecimalPlacesToDisplay (1);
+        k.setNumDecimalPlacesToDisplay (1); k.setRepaintsOnMouseActivity (true);
         addAndMakeVisible (k);
     }
     const char* modes[] = { "PIEZO", "CLEAN", "RHYTHM", "LEAD" };
@@ -100,7 +37,7 @@ AmpPanel::AmpPanel (AmpProcessor& p) : proc (p), clonePanel (p)
             if (! modeButtons[(size_t) i].getToggleState()) return;
             auto* m = proc.params.getParameter ("mode");
             m->setValueNotifyingHost (m->convertTo0to1 ((float) i));
-            updateMode();
+            show (View::amp);
         };
         addAndMakeVisible (b);
     }
@@ -125,23 +62,22 @@ AmpPanel::AmpPanel (AmpProcessor& p) : proc (p), clonePanel (p)
     addAndMakeVisible (loadNam);
     // Pedalerna, i samma ordning som signalen går
     struct K { const char* id; const char* name; };
-    struct P { const char* name; const char* id; uint32 colour; std::vector<K> knobs; };
+    struct P { const char* name; const char* id; std::vector<K> knobs; };
     const std::vector<P> board {
-        { "COMP",   "comp_on", 0xff5b8fd6, { {"comp_amt","AMOUNT"}, {"comp_lvl","LEVEL"} } },
-        { "WAH",    "wah_on",  0xffa57bd8, { {"wah_sens","SENS"}, {"wah_q","PEAK"} } },
-        { "DRIVE",  "drv_on",  0xff7fb85a, { {"drv_gain","DRIVE"}, {"drv_tone","TONE"}, {"drv_lvl","LEVEL"} } },
-        { "BOOST",  "bst_on",  0xffe05a4f, { {"bst_db","BOOST"} } },
-        { "DOUBLER","dbl_on",  0xffc98bb0, { {"dbl_spread","SPREAD"}, {"dbl_loose","LOOSE"} } },
-        { "CHORUS", "cho_on",  0xff45b5c4, { {"cho_rate","RATE"}, {"cho_depth","DEPTH"}, {"cho_mix","MIX"} } },
-        { "DELAY",  "dly_on",  0xffd9a441, { {"dly_time","TIME"}, {"dly_fb","REPEATS"}, {"dly_mix","MIX"} } },
-        { "REVERB", "rev_on",  0xffb9b3a6, { {"rev_size","SIZE"}, {"rev_tone","TONE"}, {"rev_mix","MIX"} } } };
+        { "COMP",   "comp_on", { {"comp_amt","AMOUNT"}, {"comp_lvl","LEVEL"} } },
+        { "WAH",    "wah_on", { {"wah_sens","SENS"}, {"wah_q","PEAK"} } },
+        { "DRIVE",  "drv_on", { {"drv_gain","DRIVE"}, {"drv_tone","TONE"}, {"drv_lvl","LEVEL"} } },
+        { "BOOST",  "bst_on", { {"bst_db","BOOST"} } },
+        { "DOUBLER","dbl_on", { {"dbl_spread","SPREAD"}, {"dbl_loose","LOOSE"} } },
+        { "CHORUS", "cho_on", { {"cho_rate","RATE"}, {"cho_depth","DEPTH"}, {"cho_mix","MIX"} } },
+        { "DELAY",  "dly_on", { {"dly_time","TIME"}, {"dly_fb","REPEATS"}, {"dly_mix","MIX"} } },
+        { "REVERB", "rev_on", { {"rev_size","SIZE"}, {"rev_tone","TONE"}, {"rev_mix","MIX"} } } };
     for (auto& b : board)
     {
         auto d = std::make_unique<Pedal>();
-        d->colour = Colour (b.colour);
-        d->look.accent = d->colour;
         d->button.setButtonText (b.name);
         d->button.setClickingTogglesState (true);
+        d->button.getProperties().set ("caps", true); d->button.getProperties().set ("lamp", true); d->button.getProperties().set ("size", 12.5);
         d->button.setLookAndFeel (&d->look);
         d->link = std::make_unique<APVTS::ButtonAttachment> (proc.params, b.id, d->button);
         addAndMakeVisible (d->button);
@@ -156,7 +92,7 @@ AmpPanel::AmpPanel (AmpProcessor& p) : proc (p), clonePanel (p)
             auto* q = proc.params.getParameter (id);
             k->setDoubleClickReturnValue (true, q->convertFrom0to1 (q->getDefaultValue()));
             k->setPopupDisplayEnabled (true, false, this);
-            k->setNumDecimalPlacesToDisplay (id == "dly_time" ? 0 : 1);
+            k->setNumDecimalPlacesToDisplay (id == "dly_time" ? 0 : 1); k->setRepaintsOnMouseActivity (true);
             if (id == "dly_time") k->setTextValueSuffix (" ms");
             if (id == "bst_db") k->setTextValueSuffix (" dB");
             addAndMakeVisible (*k);
@@ -168,11 +104,37 @@ AmpPanel::AmpPanel (AmpProcessor& p) : proc (p), clonePanel (p)
     // Extraval på pedalerna
     wahMode.onClick = [this] { auto* q = proc.params.getParameter ("wah_mode"); const int m = ((int) *proc.params.getRawParameterValue ("wah_mode") + 1) % 3; q->setValueNotifyingHost (q->convertTo0to1 ((float) m)); };
     wahMode.setTooltip ("Touch: follows your picking. Auto: sweeps by itself. Fixed: stays where you put it.");
-    wahMode.setLookAndFeel (&pedals[1]->look);
-    for (auto* b : { &tapeButton, &stereoButton }) { b->setClickingTogglesState (true); b->setLookAndFeel (&pedals[6]->look); }
-    tapeLink = std::make_unique<APVTS::ButtonAttachment> (proc.params, "dly_tape", tapeButton);
-    stereoLink = std::make_unique<APVTS::ButtonAttachment> (proc.params, "dly_ping", stereoButton);
-    for (auto* b : { &wahMode, &tapeButton, &stereoButton }) addAndMakeVisible (b);
+    tapeButton.setTooltip ("Off: clean digital repeats. On: warm, wobbly tape."); stereoButton.setTooltip ("Repeats bounce between left and right.");
+    auto toggle = [this] (TextButton& b, const char* id) { b.setClickingTogglesState (true); return std::make_unique<APVTS::ButtonAttachment> (proc.params, id, b); };
+    tapeLink = toggle (tapeButton, "dly_tape"); stereoLink = toggle (stereoButton, "dly_ping");
+    wahSyncLink = toggle (wahSync, "wah_sync"); choSyncLink = toggle (choSync, "cho_sync"); dlySyncLink = toggle (dlySync, "dly_sync");
+    for (auto* b : extras()) { b->getProperties().set ("caps", true); b->getProperties().set ("size", 10); addAndMakeVisible (b); }
+    for (auto* b : { &wahSync, &choSync, &dlySync }) b->setTooltip ("Lock to the tempo. The knob then picks a note value.");
+
+    // Synkade rattar visar notvärde i stället för tid
+    auto notes = [this] (Slider& k, const char* sync, auto name)
+    {
+        auto normal = k.textFromValueFunction;
+        k.textFromValueFunction = [this, sync, name, normal, &k] (double v) { return *proc.params.getRawParameterValue (sync) > 0.5f ? String (name ((float) k.valueToProportionOfLength (v))) : normal ? normal (v) : String (v, 1); };
+    };
+    notes (*pedals[1]->knobs[0], "wah_sync", [] (float p) { return noteFor (sweepNotes, p).name; });
+    notes (*pedals[5]->knobs[0], "cho_sync", [] (float p) { return noteFor (sweepNotes, p).name; });
+    notes (*pedals[6]->knobs[0], "dly_sync", [] (float p) { return noteFor (delayNotes, p).name; });
+
+    // Tempo
+    tempo.setTitle ("Tempo"); tempo.setTooltip ("Drag, or double-click to type."); tempo.setRepaintsOnMouseActivity (true);
+    tempoLink = std::make_unique<APVTS::SliderAttachment> (proc.params, "bpm", tempo);
+    tempo.setNumDecimalPlacesToDisplay (1);
+    tempo.setColour (Slider::textBoxOutlineColourId, Colours::transparentBlack); tempo.setColour (Slider::textBoxTextColourId, ui::text);
+    tap.onClick = [this] { tapTempo(); }; tap.setTooltip ("Tap in time with the song.");
+    followLink = toggle (follow, "host_sync"); follow.setTooltip ("Use the project's tempo.");
+    for (Component* c : std::initializer_list<Component*> { &tempo, &tap }) addAndMakeVisible (c);
+    if (proc.wrapperType != AudioProcessor::wrapperType_Standalone) addAndMakeVisible (follow);
+
+    // Loggor
+    logo = Drawable::createFromImageData (BinaryData::rigformlogo_svg, BinaryData::rigformlogo_svgSize);
+    developer = ImageCache::getFromMemory (BinaryData::lindbergdigital_png, BinaryData::lindbergdigital_pngSize);
+    setBufferedToImage (false); setOpaque (true);
 
     // Master
     const char* mids[] = { "mst_comp", "mst_low", "mst_mid", "mst_high", "mst_loud" };
@@ -181,7 +143,7 @@ AmpPanel::AmpPanel (AmpProcessor& p) : proc (p), clonePanel (p)
     {
         auto& k = masterKnobs[i]; k.name = mnames[i]; k.setTitle (String ("Master ") + mnames[i]);
         k.link = std::make_unique<APVTS::SliderAttachment> (proc.params, mids[i], k);
-        k.setDoubleClickReturnValue (true, 0); k.setPopupDisplayEnabled (true, false, this); k.setNumDecimalPlacesToDisplay (1);
+        k.setDoubleClickReturnValue (true, 0); k.setPopupDisplayEnabled (true, false, this); k.setNumDecimalPlacesToDisplay (1); k.setRepaintsOnMouseActivity (true);
         if (i > 0) k.setTextValueSuffix (" dB");
         addChildComponent (k);
     }
@@ -199,12 +161,9 @@ AmpPanel::AmpPanel (AmpProcessor& p) : proc (p), clonePanel (p)
     save.onClick = [this] { savePreset (presetName.isVisible()); };
     presetName.onReturnKey = [this] { savePreset (true); };
     presetName.onEscapeKey = [this] { presetName.setVisible (false); save.setButtonText ("Save"); };
-    presetName.setColour (TextEditor::backgroundColourId, plate);
-    presetName.setColour (TextEditor::textColourId, ink);
-    presetName.setColour (TextEditor::highlightColourId, accents[2].withAlpha (0.5f));
-    presetName.setFont (font (15));
+    presetName.setFont (ui::font (14)); presetName.setIndents (8, 0); presetName.setJustification (Justification::centredLeft);
     presetName.setInputRestrictions (60);
-    presetName.setTextToShowWhenEmpty ("Name your sound", dim);
+    presetName.setTextToShowWhenEmpty ("Name your sound", ui::disabled);
     for (Component* c : std::initializer_list<Component*> { &presets, &prevPreset, &nextPreset, &save }) addAndMakeVisible (c);
     addChildComponent (presetName);
     refreshPresets();
@@ -223,6 +182,8 @@ AmpPanel::AmpPanel (AmpProcessor& p) : proc (p), clonePanel (p)
         addAndMakeVisible (audio);
     }
    #endif
+    for (auto& b : modeButtons) { b.getProperties().set ("caps", true); b.getProperties().set ("size", 13.5); }
+    for (auto* b : { &masterButton, &cloneButton }) { b->getProperties().set ("caps", true); b->getProperties().set ("size", 13.5); }
     updateMode();
     startTimerHz (30);
 }
@@ -235,7 +196,6 @@ AmpPanel::~AmpPanel()
         d->button.setLookAndFeel (nullptr);
         for (auto& k : d->knobs) k->setLookAndFeel (nullptr);
     }
-    for (auto* b : { &wahMode, &tapeButton, &stereoButton }) b->setLookAndFeel (nullptr);
     setLookAndFeel (nullptr);
 }
 
@@ -290,7 +250,7 @@ void AmpPanel::savePreset (bool confirm)
     save.setButtonText ("Save");
     shownPreset.clear();
     refreshPresets();
-    showNotice ("Saved in Documents/Dropcsharp Amp Sim/Presets");
+    showNotice ("Saved in Documents/RIGFORM/Presets");
 }
 
 void AmpPanel::showNotice (const String& t) { showResult (t); messageIsError = false; }
@@ -307,8 +267,9 @@ void AmpPanel::show (View v)
     for (auto& k : knobs) k.setVisible (v == View::amp);
     for (auto& k : masterKnobs) k.setVisible (v == View::master);
     for (auto& d : pedals) { d->button.setVisible (v != View::clone); for (auto& k : d->knobs) k->setVisible (v != View::clone); }
-    for (auto* b : { &wahMode, &tapeButton, &stereoButton }) b->setVisible (v != View::clone);
+    for (auto* b : extras()) b->setVisible (v != View::clone);
     clonePanel.setVisible (v == View::clone);
+    for (auto& b : modeButtons) { if (v == View::amp) b.getProperties().remove ("soft"); else b.getProperties().set ("soft", true); b.repaint(); }
     updateMode();
 }
 
@@ -319,28 +280,42 @@ void AmpPanel::stepTranspose (int d)     // 0 = tillbaka till normal
     repaint();
 }
 
+// Tar medelvärdet av de senaste slagen
+void AmpPanel::tapTempo()
+{
+    const double now = Time::getMillisecondCounterHiRes();
+    if (! taps.empty() && now - taps.back() > 2000) taps.clear();
+    taps.push_back (now); if (taps.size() > 6) taps.erase (taps.begin());
+    if (taps.size() < 2) return;
+    auto* q = proc.params.getParameter ("bpm");
+    q->setValueNotifyingHost (q->convertTo0to1 ((float) (60000.0 * (double) (taps.size() - 1) / (taps.back() - taps.front()))));
+}
+
 void AmpPanel::drawTuner (Graphics& g, Rectangle<float> r)
 {
     static const char* notes[] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
-    const bool show = reading.valid || tunerAge < 30;
-    const bool ok = show && std::abs (needle) < 4;
-    const auto c = r.getCentreX();
-    g.setColour (show ? (ok ? accents[1].darker (0.2f) : plateText) : dim);
-    g.setFont (font (76, true));
-    g.drawText (show ? notes[(reading.midi % 12 + 12) % 12] : "-", Rectangle<float> (c - 120, r.getY() + 8, 240, 76), Justification::centred);
-    const Rectangle<float> bar (c - 260, r.getY() + 106, 520, 6);
-    g.setColour (plateText.withAlpha (0.25f)); g.fillRoundedRectangle (bar, 3);
-    for (int i = -5; i <= 5; ++i) g.fillRect (c + i * 52 - 1.0f, bar.getY() - (i == 0 ? 16.0f : 7.0f), 2.0f, i == 0 ? 38.0f : 20.0f);
+    const bool show = reading.valid || tunerAge < 30, ok = show && std::abs (needle) < 4;
+    const auto c = r.getCentreX(); const auto colour = ok ? ui::success : ui::accent;
+    g.setColour (show ? (ok ? ui::success : ui::text) : ui::disabled);
+    g.setFont (ui::font (68, ui::Type::semibold));
+    g.drawText (show ? notes[(reading.midi % 12 + 12) % 12] : "-", Rectangle<float> (c - 120, r.getY() + 14, 240, 72), Justification::centred);
+    const float y = r.getY() + 112;
+    for (int i = -25; i <= 25; ++i)
+    {
+        const bool centre = i == 0, big = i % 5 == 0; const float h = centre ? 30.0f : big ? 16.0f : 8.0f;
+        g.setColour (centre ? (ok ? ui::success : ui::text) : ui::disabled.withAlpha (big ? 1.0f : 0.55f)); g.fillRoundedRectangle (c + (float) i * 10.4f - 0.75f, y - h / 2, 1.5f, h, 0.75f);
+    }
+    if (show) { g.setColour (colour); g.fillRoundedRectangle (Rectangle<float> (6, 34).withCentre ({ c + needle * 5.2f, y }), 3); }
+    g.setColour (show ? colour : ui::text); g.setFont (ui::font (15, ui::Type::semibold));
+    g.drawText (! show ? "Play one string" : ok ? "In tune" : needle < 0 ? "Too low, tighten the string" : "Too high, loosen the string", Rectangle<float> (c - 200, y + 24, 400, 22), Justification::centred);
+    g.setColour (ui::secondary); g.setFont (ui::font (12.5f));
+    g.drawText ("Sound is muted while the tuner is open", Rectangle<float> (c - 200, y + 47, 400, 18), Justification::centred);
     if (show)
     {
-        g.setColour (ok ? accents[1] : accents[3]);
-        g.fillEllipse (Rectangle<float> (22, 22).withCentre ({ c + needle * 5.2f, bar.getCentreY() }));
+        g.setFont (ui::font (13, ui::Type::mono));
+        g.drawText (String (reading.hz, 1) + " Hz", Rectangle<float> (c - 280, y - 58, 120, 20), Justification::centredLeft);
+        g.drawText ((needle >= 0 ? "+" : "") + String (needle, 0) + " cents", Rectangle<float> (c + 160, y - 58, 120, 20), Justification::centredRight);
     }
-    g.setColour (plateText); g.setFont (font (17, true));
-    g.drawText (! show ? "Play one string" : ok ? "In tune" : needle < 0 ? "Too low, tighten the string" : "Too high, loosen the string",
-                Rectangle<float> (c - 200, r.getY() + 130, 400, 24), Justification::centred);
-    g.setFont (font (14));
-    g.drawText ("Sound is muted while the tuner is open", Rectangle<float> (c - 200, r.getY() + 155, 400, 20), Justification::centred);
 }
 
 void AmpPanel::updateMode()
@@ -348,11 +323,11 @@ void AmpPanel::updateMode()
     const int m = mode();
     shownMode = m;
     modeButtons[(size_t) m].setToggleState (true, dontSendNotification);
-    look.accent = accents[m];
     // Piezo är för akustisk gitarr: ingen amp och inget gitarrkabinett.
     cab.setVisible (m != 0);
     source.setVisible (m != 0);
     loadNam.setVisible (m != 0);
+    loadIR.setBounds (m == 0 ? 164 : 312, 513, 84, 32);
     knobs[7].setVisible (m != 0 && view == View::amp);     // gaten är för dist, inte akustiskt
     knobs[1].name = m == 0 ? "LEVEL" : "GAIN";
     repaint();
@@ -372,6 +347,19 @@ void AmpPanel::timerCallback()
         if (! userNames.contains (proc.presetName())) refreshPresets();
         presets.setText (name, dontSendNotification);
     }
+    // Notvärden på synkade rattar, och nedtonade rattar på avstängda pedaler
+    const bool syncW = *proc.params.getRawParameterValue ("wah_sync") > 0.5f && wm == 1, syncC = *proc.params.getRawParameterValue ("cho_sync") > 0.5f, syncD = *proc.params.getRawParameterValue ("dly_sync") > 0.5f;
+    wahSync.setVisible (wm == 1 && view != View::clone);
+    if (syncW) pedals[1]->knobs[0]->name = pedals[1]->knobs[0]->getTextFromValue (pedals[1]->knobs[0]->getValue());
+    pedals[5]->knobs[0]->name = syncC ? pedals[5]->knobs[0]->getTextFromValue (pedals[5]->knobs[0]->getValue()) : String ("RATE");
+    pedals[6]->knobs[0]->name = syncD ? pedals[6]->knobs[0]->getTextFromValue (pedals[6]->knobs[0]->getValue()) : String ("TIME");
+    for (auto& d : pedals)
+        if (const auto want = d->button.getToggleState() ? ui::accent : ui::disabled; want != d->look.accent) { d->look.accent = want; for (auto& k : d->knobs) k->repaint(); }
+    const bool host = proc.followsHost();
+    tempo.setEnabled (! host); tap.setEnabled (! host);
+    if (host) tempo.setValue (proc.tempo(), dontSendNotification);
+    else if (auto* q = proc.params.getParameter ("bpm"); ! tempo.isMouseButtonDown()) tempo.setValue (q->convertFrom0to1 (q->getValue()), dontSendNotification);
+
     inLevel  = jmax (proc.inPeak.exchange (0),  inLevel * 0.85f);
     outLevel = jmax (proc.outPeak.exchange (0), outLevel * 0.85f);
     if (proc.tunerOn)
@@ -386,7 +374,13 @@ void AmpPanel::timerCallback()
         else { reading.valid = false; ++tunerAge; }
     }
     if (message.isNotEmpty() && Time::getMillisecondCounter() > messageUntil) message.clear();
-    repaint();
+
+    // Rita bara om det som faktiskt ändrats: mätarna alltid, resten när något hänt.
+    String state (message + "|" + String (transpose()) + String (cab.getSelectedId()) + String (source.getSelectedId()) + proc.fileName ("cabIR") + proc.fileName ("nam") + proc.fileName ("acousticIR") + String ((int) proc.tempo()));
+    for (auto& d : pedals) { state << (int) d->button.getToggleState(); for (auto& k : d->knobs) state << k->name; }
+    if (state != drawnState) { drawnState = state; repaint(); }
+    else if (view == View::tuner) repaint (28, 108, W - 56, 188);
+    else if (view == View::amp) for (size_t i : { (size_t) 0, (size_t) 6 }) repaint (knobs[i].getX(), knobs[i].getBottom() + 20, knobs[i].getWidth(), 20);
 }
 
 void AmpPanel::browse (const String& title, const String& folder, const String& types, std::function<String (const File&)> load)
@@ -417,133 +411,115 @@ void AmpPanel::filesDropped (const StringArray& files, int, int y)
     showResult (f.hasFileExtension ("nam") ? proc.loadNam (f) : mode() == 0 ? proc.loadAcousticIR (f) : proc.loadCabIR (f));
 }
 
+// Tolv segment. Sista blir rött när ljudet är på väg att slå i taket.
 void AmpPanel::meter (Graphics& g, Rectangle<float> r, float level) const
 {
-    const float db = Decibels::gainToDecibels (level, -60.0f), fill = jlimit (0.0f, 1.0f, (db + 60) / 60);
-    g.setColour (ink); g.fillRoundedRectangle (r, 3);
-    g.setColour (db > -1 ? accents[3] : db > -8 ? accents[2] : accents[1]);
-    g.fillRoundedRectangle (r.withWidth (r.getWidth() * fill), 3);
+    const float db = Decibels::gainToDecibels (level, -60.0f); const int lit = db <= -48 ? 0 : jlimit (0, 12, roundToInt ((db + 48) / 4));
+    g.setColour (ui::background); g.fillRoundedRectangle (r, 3);
+    const auto in = r.reduced (3, 2.5f); const float w = in.getWidth() / 12;
+    for (int i = 0; i < 12; ++i)
+    {
+        g.setColour (i < lit ? (i == 11 || db > -1 ? ui::error : ui::accent) : ui::border);
+        g.fillRect (in.getX() + (float) i * w, in.getY(), w - 1.5f, in.getHeight());
+    }
 }
 
 void AmpPanel::paint (Graphics& g)
 {
-    g.fillAll (ink);
-    g.setColour (plate);
-    g.setFont (font (22, true));
-    g.drawText ("Dropcsharp's Fantastic Amp Sim", 28, 16, 340, 36, Justification::centredLeft);
+    g.fillAll (ui::background);
+    if (logo) logo->drawWithin (g, { 28, 18, 236, 28 }, RectanglePlacement::xLeft | RectanglePlacement::yMid, 1);
 
-    // Frontpanelen
-    const Rectangle<float> front (28, 112, W - 56, 184);
-    g.setGradientFill (ColourGradient (plate, 0, front.getY(), plate.darker (0.12f), 0, front.getBottom(), false));
-    if (view != View::clone)
-    {
-        g.fillRoundedRectangle (front, 10);
-        g.setColour (look.accent);
-        g.fillRect (front.withHeight (5).reduced (12, 0));
-    }
-
-    g.setFont (font (14.5f, true));
-    g.setColour (plateText);
+    const Rectangle<float> front (28, 108, W - 56, 188);
+    if (view != View::clone) ui::brushedPanel (g, front);
     if (view == View::tuner) drawTuner (g, front);
-    auto names = [&] (auto& list) { for (auto& k : list) if (k.isVisible()) g.drawText (k.name, k.getBounds().withY (k.getBottom() + 2).withHeight (20).expanded (14, 0), Justification::centred); };
-    names (knobs); names (masterKnobs);
+    auto names = [&] (auto& list, float size) { g.setFont (ui::label (size)); g.setColour (ui::text); for (auto& k : list) if (k.isVisible()) g.drawText (k.name, k.getBounds().withY (k.getBottom() + 1).withHeight (18).expanded (14, 0), Justification::centred); };
+    names (knobs, 12.5f); names (masterKnobs, 12.5f);
     if (view == View::master)
-    { g.setFont (font (13)); g.drawText ("The final polish, after everything else. Zero means off.", 28, 266, W - 56, 20, Justification::centred); }
-    auto under = [] (const Component& c) { return Rectangle<float> ((float) c.getX(), (float) c.getBottom() + 25, (float) c.getWidth(), 8); };
-    if (view == View::amp) { meter (g, under (knobs[0]), inLevel); meter (g, under (knobs[6]), outLevel); }
+    { g.setColour (ui::secondary); g.setFont (ui::font (12.5f)); g.drawText ("The final polish, after everything else", 28, 268, W - 56, 18, Justification::centred); }
+    if (view == View::amp) for (size_t i : { (size_t) 0, (size_t) 6 })
+        meter (g, knobs[i].getBounds().toFloat().withY ((float) knobs[i].getBottom() + 24).withHeight (12), i == 0 ? inLevel : outLevel);
 
-    // Pedalbrädan
     if (view != View::clone) for (auto& d : pedals)
     {
         const bool on = d->button.getToggleState();
-        const auto r = d->area.toFloat();
-        g.setColour (on ? d->colour.withMultipliedSaturation (0.8f).withMultipliedBrightness (0.38f) : box);
-        g.fillRoundedRectangle (r, 8);
-        g.setColour (on ? d->colour : Colour (0xff4a4138));
-        g.drawRoundedRectangle (r.reduced (0.75f), 8, 1.5f);
-        g.setColour (on ? plate : dim); g.setFont (font (10.5f, true));
-        for (auto& k : d->knobs)
-            g.drawText (k->name, k->getBounds().withY (k->getBottom()).withHeight (14).expanded (6, 0), Justification::centred);
+        ui::card (g, d->area.toFloat(), on);
+        g.setColour (on ? ui::text : ui::secondary); g.setFont (ui::label (10));
+        for (auto& k : d->knobs) g.drawText (k->name.toUpperCase(), k->getBounds().withY (k->getBottom()).withHeight (13).expanded (7, 0), Justification::centred);
     }
 
-    // Nedre raden
-    auto label = [&] (const String& t, int x) { g.setColour (dim); g.setFont (font (14)); g.drawText (t, x, 498, 200, 20, Justification::centredLeft); };
-    auto info  = [&] (const String& t, int x) { g.setColour (plate); g.setFont (font (14)); g.drawFittedText (t, x, 554, 232, 20, Justification::centredLeft, 1, 0.8f); };
-    auto info2 = [&] (const String& t) { g.setColour (plate); g.setFont (font (14)); g.drawFittedText (t, 676, 554, 224, 20, Justification::centredLeft, 1, 0.75f); };
-    label ("Guitar plugged into", 28);
-
-    // Transponering
+    // Uttag, kabinett, amp och transponering
+    auto label = [&] (const String& t, int x) { g.setColour (ui::secondary); g.setFont (ui::label (11)); g.drawText (t, x, 494, 200, 16, Justification::centredLeft); };
+    auto info  = [&] (const String& t, int x, int w = 232) { g.setColour (ui::secondary); g.setFont (ui::font (12.5f)); g.drawFittedText (t, x, 548, w, 18, Justification::centredLeft, 1, 0.8f); };
+    label ("GUITAR INPUT", 28); label ("TRANSPOSE", 676);
     const int st = transpose();
-    g.setColour (dim); g.setFont (font (14));
-    g.drawText ("Transpose", 676, 498, 160, 20, Justification::centredLeft);
-    g.setColour (box); g.fillRoundedRectangle (716, 521, 56, 30, 5);
-    g.setColour (st == 0 ? plate : look.accent); g.setFont (font (18, true));
-    g.drawText (st > 0 ? "+" + String (st) : String (st), 716, 521, 56, 30, Justification::centred);
+    g.setColour (ui::panel); g.fillRoundedRectangle (716, 513, 56, 32, ui::buttonRadius);
+    g.setColour (st == 0 ? ui::text : ui::accent); g.setFont (ui::font (16, ui::Type::mono));
+    g.drawText (st > 0 ? "+" + String (st) : String (st), 716, 513, 56, 32, Justification::centred);
     static const char* tunings[] = { "E", "F", "F#", "G", "G#", "A", "A#", "B", "C", "C#", "D", "D#" };
-    info2 (st == 0 ? String ("Off")
-                   : "E standard sounds like " + String (tunings[(st + 12) % 12]) + " standard" + (st == 12 ? ", one octave up" : st == -12 ? ", one octave down" : ""));
+    info (st == 0 ? String ("Off") : "E standard sounds like " + String (tunings[(st + 12) % 12]) + (st == 12 ? ", octave up" : st == -12 ? ", octave down" : ""), 676, 216);
     if (mode() == 0)
     {
-        label ("Acoustic IR", 164);
-        const auto n = proc.fileName ("acousticIR");
-        info (n.isEmpty() ? "No IR loaded" : n, 164);
+        label ("ACOUSTIC IR", 164);
+        const auto n = proc.fileName ("acousticIR"); info (n.isEmpty() ? "No IR loaded" : n, 164);
     }
     else
     {
-        label ("Cab", 164);
-        label ("Amp", 412);
-        if (cab.getSelectedId() == AmpProcessor::customCab + 1)
-            info (proc.fileName ("cabIR").isEmpty() ? "No IR loaded, using 4x12 Modern" : proc.fileName ("cabIR"), 164);
-        if (source.getSelectedId() == 2)
-            info (proc.fileName ("nam").isEmpty() ? "No NAM loaded, using built-in" : proc.fileName ("nam"), 412);
+        label ("CAB", 164); label ("AMP", 412);
+        if (cab.getSelectedId() == AmpProcessor::customCab + 1) info (proc.fileName ("cabIR").isEmpty() ? "No IR loaded, using 4x12 Modern" : proc.fileName ("cabIR"), 164);
+        if (source.getSelectedId() == 2) info (proc.fileName ("nam").isEmpty() ? "No NAM loaded, using built-in" : proc.fileName ("nam"), 412);
     }
+
+    // Foten: tempo, meddelanden, version och utvecklare
+    g.setColour (ui::border); g.fillRect (28, 576, W - 56, 1);
+    g.setColour (ui::secondary); g.setFont (ui::label (11)); g.drawText ("TEMPO", 28, 590, 60, 32, Justification::centredLeft);
+    const int left = follow.isVisible() ? 300 : 242;
     if (message.isNotEmpty())
     {
-        g.setColour (messageIsError ? accents[3] : accents[1].brighter (0.3f)); g.setFont (font (15, true));
-        g.drawFittedText (message, 28, 586, W - 56, 24, Justification::centredLeft, 1, 0.8f);
+        g.setColour (messageIsError ? ui::error : ui::success); g.setFont (ui::font (13, ui::Type::semibold));
+        g.drawFittedText (message, left, 586, 690 - left, 40, Justification::centredLeft, 2, 0.85f);
     }
-    g.setColour (dim); g.setFont (font (13));
-    g.drawText ("Made by Lindberg Digital", W - 328, H - 34, 300, 20, Justification::centredRight);
-    g.drawText ("v" JucePlugin_VersionString, 28, H - 34, 200, 20, Justification::centredLeft);
+    g.setColour (ui::disabled); g.setFont (ui::font (12, ui::Type::mono));
+    g.drawText ("v" JucePlugin_VersionString, 690, 590, 76, 32, Justification::centredRight);
+    ui::smoothImage (g, developer, { 782, 582, 110, 49 });
 }
 
 void AmpPanel::resized()
 {
-    audio.setBounds (W - 28 - 118, 18, 118, 32);
-    tune.setBounds (audio.isVisible() ? W - 28 - 118 - 6 - 72 : W - 28 - 72, 18, 72, 32);
-    prevPreset.setBounds (376, 18, 28, 32); presets.setBounds (408, 18, 186, 32); presetName.setBounds (408, 18, 186, 32);
-    nextPreset.setBounds (598, 18, 28, 32); save.setBounds (630, 18, 52, 32);
+    audio.setBounds (W - 28 - 112, 16, 112, 32);
+    tune.setBounds (audio.isVisible() ? W - 28 - 112 - 8 - 68 : W - 28 - 68, 16, 68, 32);
+    const int x = tune.getX() - 16;
+    save.setBounds (x - 56, 16, 56, 32); nextPreset.setBounds (x - 56 - 8 - 30, 16, 30, 32);
+    prevPreset.setBounds (288, 16, 30, 32); presets.setBounds (322, 16, nextPreset.getX() - 4 - 322, 32); presetName.setBounds (presets.getBounds());
+
+    for (int i = 0; i < 4; ++i) modeButtons[(size_t) i].setBounds (28 + i * 152, 60, 144, 36);
+    masterButton.setBounds (652, 60, 116, 36); cloneButton.setBounds (776, 60, 116, 36);
+
+    knobs[0].setBounds (42, 149, 84, 84); knobs[7].setBounds (134, 149, 84, 84); knobs[6].setBounds (W - 42 - 84, 149, 84, 84);
+    for (int i = 0; i < 5; ++i) { knobs[(size_t) i + 1].setBounds (228 + i * 109, 131, 116, 116); masterKnobs[(size_t) i].setBounds (112 + i * 146, 124, 112, 112); }
+
     for (int i = 0; i < (int) pedals.size(); ++i)
     {
         auto& d = *pedals[(size_t) i];
-        d.area = { 28 + i * 109, 308, 101, 178 };
-        d.button.setBounds (d.area.getX() + 7, d.area.getBottom() - 33, 87, 26);
-        const int n = (int) d.knobs.size(), s = 44;
+        d.area = { 28 + i * 109, 308, 101, 176 };
+        d.button.setBounds (d.area.getX() + 8, d.area.getBottom() - 34, 85, 26);
+        const int n = (int) d.knobs.size(); const bool side = i == 5 || i == 6;      // plats för knappar bredvid tredje ratten
         for (int k = 0; k < n; ++k)
         {
-            const bool lower = k == 2, one = n == 1;
-            const int size = one ? 72 : s;
-            const int cx = d.area.getX() + (one ? 50 : lower ? (i == 6 ? 26 : 50) : k == 0 ? 26 : 75);
-            const int y = n < 3 ? d.area.getY() + (one ? 28 : i == 1 ? 16 : 40) : d.area.getY() + (lower ? 74 : 8);
+            const bool lower = k == 2, one = n == 1; const int size = one ? 76 : 46;
+            const int cx = d.area.getX() + (one ? 50 : lower ? (side ? 26 : 50) : k == 0 ? 26 : 75);
+            const int y = d.area.getY() + (one ? 28 : n == 2 ? (i == 1 ? 14 : 38) : lower ? 75 : 9);
             d.knobs[(size_t) k]->setBounds (cx - size / 2, y, size, size);
         }
     }
-    down.setBounds (676, 520, 36, 32); up.setBounds (776, 520, 36, 32); reset.setBounds (820, 520, 72, 32);
-    for (int i = 0; i < 4; ++i) modeButtons[(size_t) i].setBounds (28 + i * 152, 62, 146, 40);
-    masterButton.setBounds (660, 62, 112, 40); cloneButton.setBounds (780, 62, 112, 40);
-    for (int i = 0; i < 5; ++i) masterKnobs[(size_t) i].setBounds (118 + i * 146, 132, 100, 100);
-    { const auto w = pedals[1]->area; wahMode.setBounds (w.getX() + 14, w.getY() + 96, 73, 24); }
-    { const auto d = pedals[6]->area; tapeButton.setBounds (d.getX() + 50, d.getY() + 78, 46, 24); stereoButton.setBounds (d.getX() + 50, d.getY() + 106, 46, 24); }
-    clonePanel.setBounds (28, 112, W - 56, 374);
-    knobs[0].setBounds (42, 146, 84, 84);
-    knobs[7].setBounds (134, 146, 84, 84);
-    knobs[6].setBounds (W - 42 - 84, 146, 84, 84);
-    for (int i = 0; i < 5; ++i) knobs[(size_t) i + 1].setBounds (232 + i * 108, 134, 104, 104);
-    channel.setBounds (28, 520, 122, 32);
-    cab.setBounds (164, 520, 142, 32);
-    source.setBounds (412, 520, 126, 32);
-    loadNam.setBounds (544, 520, 112, 32);
-    loadIR.setBounds (312, 520, 84, 32);
+    { const auto a = pedals[1]->area; wahMode.setBounds (a.getX() + 16, a.getY() + 86, 69, 22); wahSync.setBounds (a.getX() + 16, a.getY() + 112, 69, 22); }
+    { const auto a = pedals[5]->area; choSync.setBounds (a.getX() + 50, a.getY() + 90, 46, 20); }
+    { const auto a = pedals[6]->area; int y = a.getY() + 75; for (auto* b : { &tapeButton, &stereoButton, &dlySync }) { b->setBounds (a.getX() + 50, y, 46, 20); y += 22; } }
+
+    channel.setBounds (28, 513, 122, 32); cab.setBounds (164, 513, 142, 32); loadIR.setBounds (312, 513, 84, 32);
+    source.setBounds (412, 513, 126, 32); loadNam.setBounds (544, 513, 112, 32);
+    down.setBounds (676, 513, 36, 32); up.setBounds (776, 513, 36, 32); reset.setBounds (820, 513, 72, 32);
+    tempo.setBounds (80, 590, 92, 32); tap.setBounds (178, 590, 48, 32); follow.setBounds (232, 590, 54, 32);
+    clonePanel.setBounds (28, 108, W - 56, 376);
 }
 
 // ---------------------------------------------------------------- kloning
@@ -559,7 +535,6 @@ ClonePanel::ClonePanel (AmpProcessor& p) : proc (p), c (p.clone)
     record.onClick = [this] { if (c.isRecording()) c.stopRecording(); else { c.versions.clear(); c.startRecording (along.getToggleState()); } };
     go.onClick = [this] { if (c.isRunning()) c.cancel(); else { c.versions.clear(); proc.startClone(); } };
     along.setToggleState (true, dontSendNotification);
-    along.setColour (ToggleButton::textColourId, plate); along.setColour (ToggleButton::tickColourId, accents[2]); along.setColour (ToggleButton::tickDisabledColourId, dim);
     for (int i = 0; i < 3; ++i)
     {
         auto& v = version[(size_t) i];
@@ -614,7 +589,7 @@ void ClonePanel::tick()
     playRef.setEnabled (! c.reference.empty() && ! rec && ! busy); playTake.setEnabled (! c.take.empty() && ! rec && ! busy);
     go.setEnabled (busy || (! c.reference.empty() && ! c.take.empty() && ! rec));
     go.setToggleState (go.isEnabled() && ! busy && ! done, dontSendNotification);
-    for (Component* b : std::initializer_list<Component*> { &loadRef, &playRef, &record, &loadTake, &playTake, &go }) b->setAlpha (b->isEnabled() ? 1.0f : 0.4f);
+    for (Component* b : std::initializer_list<Component*> { &loadRef, &playRef, &record, &loadTake, &playTake, &go }) b->setAlpha (b->isEnabled() ? 1.0f : 0.6f);
     hearRef.setVisible (done); hearClone.setVisible (done);
     for (int i = 0; i < 3; ++i)
     {
@@ -632,28 +607,21 @@ void ClonePanel::paint (Graphics& g)
 {
     auto step = [&] (int n, int y, int h, const String& title, const String& text)
     {
-        g.setColour (box); g.fillRoundedRectangle (0, (float) y, (float) getWidth(), (float) h, 10);
-        g.setColour (accents[2]); g.fillEllipse (18, (float) y + 18, 34, 34);
-        g.setColour (ink); g.setFont (font (18, true)); g.drawText (String (n), 18, y + 18, 34, 34, Justification::centred);
-        g.setColour (plate); g.setFont (font (17, true)); g.drawText (title, 68, y + 12, 330, 24, Justification::centredLeft);
-        g.setColour (dim); g.setFont (font (13.5f)); g.drawFittedText (text, 68, y + 36, 350, 36, Justification::topLeft, 2, 0.9f);
+        ui::card (g, { 0, (float) y, (float) getWidth(), (float) h });
+        g.setColour (ui::accent); g.drawEllipse (18.75f, (float) y + 18.75f, 30.5f, 30.5f, 1.5f);
+        g.setFont (ui::font (14, ui::Type::mono)); g.drawText (String (n), 18, y + 18, 32, 32, Justification::centred);
+        g.setColour (ui::text); g.setFont (ui::font (15.5f, ui::Type::semibold)); g.drawText (title, 66, y + 13, 340, 22, Justification::centredLeft);
+        g.setColour (ui::secondary); g.setFont (ui::font (13)); g.drawFittedText (text, 66, y + 36, 345, 36, Justification::topLeft, 2, 0.9f);
     };
+    const auto seconds = [] (double t) { return String (t, 1) + " s"; };
     step (1, 0, 88, "The sound you want", c.referenceName.isNotEmpty() ? c.referenceName : "5 to 12 seconds of guitar only. No drums, bass or vocals.");
-    const auto seconds = [] (double s) { return String (s, 1) + " s"; };
     step (2, 96, 116, "You, playing the same thing", c.isRecording() ? "Recording " + seconds (c.recordedSeconds())
           : c.takeName.isNotEmpty() ? c.takeName + ", " + seconds ((double) c.take.size() / Cloner::rate) : "Play the same riff. It's recorded dry, whatever amp you hear.");
-    step (3, 220, 154, "Clone", c.isRunning() ? c.status() : c.versions.empty() ? "Tries every amp here, and the NAM files in your Amps folder." : "Same tone, different amounts of dirt. Trust your ears.");
-    if (c.isRecording())
-    {
-        const float db = Decibels::gainToDecibels (inputLevel, -60.0f);
-        g.setColour (ink); g.fillRoundedRectangle (68, 186, 330, 8, 3);
-        g.setColour (db > -1 ? accents[3] : db > -8 ? accents[2] : accents[1]); g.fillRoundedRectangle (68, 186, 330 * jlimit (0.0f, 1.0f, (db + 60) / 60), 8, 3);
-    }
-    if (c.isRunning())
-    {
-        g.setColour (ink); g.fillRoundedRectangle (68, 312, (float) getWidth() - 88, 12, 5);
-        g.setColour (accents[2]); g.fillRoundedRectangle (68, 312, ((float) getWidth() - 88) * jlimit (0.02f, 1.0f, c.progress()), 12, 5);
-    }
+    step (3, 220, 156, "Clone", c.isRunning() ? c.status() : c.versions.empty() ? "Tries every amp here, and the NAM files in your Amps folder." : "Same tone, different amounts of dirt. Trust your ears.");
+    auto bar = [&] (Rectangle<float> r, float v, Colour colour)
+    { g.setColour (ui::background); g.fillRoundedRectangle (r, 3); g.setColour (colour); g.fillRoundedRectangle (r.withWidth (r.getWidth() * jlimit (0.0f, 1.0f, v)), 3); };
+    if (c.isRecording()) { const float db = Decibels::gainToDecibels (inputLevel, -60.0f); bar ({ 66, 186, 330, 8 }, (db + 60) / 60, db > -1 ? ui::error : ui::accent); }
+    if (c.isRunning()) bar ({ 66, 314, (float) getWidth() - 86, 10 }, jmax (0.02f, c.progress()), ui::accent);
 }
 
 void ClonePanel::resized()

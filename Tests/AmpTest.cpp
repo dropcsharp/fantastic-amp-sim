@@ -249,6 +249,23 @@ int main (int argc, char** argv)
         std::cout << "Storsta hopp nar pedaler trampas: " << jumpMax << "\n";
         check (jumpMax < 0.03f, "pedal knapper");
     }
+    // BPM-synk: första ekot ska komma exakt på notvärdet, från BPM-rutan och från musikprogrammet
+    {
+        struct Head : AudioPlayHead { double bpm; Optional<PositionInfo> getPosition() const override { PositionInfo i; i.setBpm (bpm); return i; } } head;
+        for (auto [manual, host, note, beats] : { std::tuple { 100.0f, 0.0, 2, 0.5 }, std::tuple { 80.0f, 0.0, 6, 1.5 }, std::tuple { 100.0f, 150.0, 5, 1.0 } })
+        {
+            AmpProcessor q; q.loadFactoryPreset (0); set (q, "mode", 0); set (q, "bpm", manual); set (q, "dly_on", 1); set (q, "dly_sync", 1); set (q, "dly_mix", 10);
+            q.params.getParameter ("dly_time")->setValueNotifyingHost ((float) note / 7);
+            head.bpm = host; if (host > 0) q.setPlayHead (&head);
+            q.setPlayConfigDetails (2, 2, 48000, 128); q.prepareToPlay (48000, 128); AudioBuffer<float> b (2, 128); MidiBuffer m; std::vector<float> y;
+            for (int k = 0; k < 1500; ++k) { b.clear(); if (k == 400) b.setSample (0, 0, 0.5f); q.processBlock (b, m); for (int i = 0; i < 128; ++i) y.push_back (std::abs (b.getSample (0, i))); }
+            const double want = 60.0 / (host > 0 ? host : manual) * beats; size_t best = 0; const size_t start = 400 * 128 + 2400; for (size_t i = start; i < y.size(); ++i) if (y[i] > y[best] || best == 0) best = i;
+            const double got = (double) (best - 400 * 128) / 48000; std::cout << "BPM-synk: ekot kom efter " << got << " s, ska vara " << want << "\n";
+            check (std::abs (got - want) < 0.002, "bpm-synk"); q.setPlayHead (nullptr);
+        }
+        AmpProcessor q; set (q, "transpose", -2); set (q, "bpm", 90); q.loadFactoryPreset (3);
+        check ((int) *q.params.getRawParameterValue ("transpose") == -2 && std::abs (q.params.getRawParameterValue ("bpm")->load() - 90) < 0.1f, "startljud ska inte andra stamning eller tempo");
+    }
     // Presets: spara, ändra, ladda tillbaka, och flytta till "en annan dator"
     {
         const String name ("Test Å Ö " + String (Random::getSystemRandom().nextInt (99999)));
@@ -289,7 +306,7 @@ int main (int argc, char** argv)
         {
             std::unique_ptr<AudioProcessorEditor> ed (q.createEditor());
             std::function<void (Component&, const String&)> press = [&] (Component& c, const String& t) { if (auto* b = dynamic_cast<TextButton*> (&c); b && b->getButtonText() == t) b->setToggleState (true, sendNotificationSync); for (auto* k : c.getChildren()) press (*k, t); };
-            for (String v : { "MASTER", "CLONE" }) { press (*ed, v); File o (File::getCurrentWorkingDirectory().getChildFile ("view_" + v + ".png")); o.deleteFile(); FileOutputStream s (o); PNGImageFormat().writeImageToStream (ed->createComponentSnapshot (ed->getLocalBounds()), s); }
+            for (String v : { "MASTER", "CLONE", "Tuner" }) { press (*ed, v); File o (File::getCurrentWorkingDirectory().getChildFile ("view_" + v + ".png")); o.deleteFile(); FileOutputStream s (o); PNGImageFormat().writeImageToStream (ed->createComponentSnapshot (ed->getLocalBounds()), s); }
         }
         for (int v = 0; v < (int) q.clone.versions.size(); ++v)
         {

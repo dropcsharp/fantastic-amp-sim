@@ -17,6 +17,7 @@ static const std::vector<PedalParam>& pedalParams()      // samma ordning som i 
         {"rev_on","Reverb",0,1,0}, {"rev_size","Reverb Size",0,10,5}, {"rev_tone","Reverb Tone",0,10,5}, {"rev_mix","Reverb Mix",0,10,3},
         {"wah_mode","Wah Mode",0,2,0}, {"dly_tape","Delay Tape",0,1,0}, {"dly_ping","Delay Stereo",0,1,0},
         {"dbl_on","Doubler",0,1,0}, {"dbl_spread","Doubler Spread",0,10,7}, {"dbl_loose","Doubler Loose",0,10,4},
+        {"wah_sync","Wah Sync",0,1,0}, {"cho_sync","Chorus Sync",0,1,0}, {"dly_sync","Delay Sync",0,1,0},
         {"mst_comp","Master Comp",0,10,0}, {"mst_low","Master Low",-12,12,0}, {"mst_mid","Master Mid",-12,12,0}, {"mst_high","Master High",-12,12,0}, {"mst_loud","Master Loudness",0,12,0} };
     return p;
 }
@@ -37,6 +38,8 @@ static APVTS::ParameterLayout makeParams()
     l.add (std::make_unique<C> (id ("source"), "Amp source", juce::StringArray { "Built-in", "NAM file" }, 0));
     l.add (std::make_unique<F> (id ("gate"), "Gate", juce::NormalisableRange<float> (0, 10, 0.01f), 3.0f));
     l.add (std::make_unique<juce::AudioParameterInt> (id ("transpose"), "Transpose", -12, 12, 0));
+    l.add (std::make_unique<F> (id ("bpm"), "Tempo", juce::NormalisableRange<float> (40, 240, 0.1f), 120.0f));
+    l.add (std::make_unique<juce::AudioParameterBool> (id ("host_sync"), "Follow host tempo", true));
     // Pedalerna: "_on" är fotknappen, resten är rattar.
     for (auto& d : pedalParams())
         if (juce::String (d.id) == "wah_mode") l.add (std::make_unique<C> (id (d.id), d.name, juce::StringArray { "Touch", "Auto", "Fixed" }, 0));
@@ -58,7 +61,8 @@ AmpProcessor::AmpProcessor()
 {
     auto p = [this] (const char* id) { return params.getRawParameterValue (id); };
     mode = p ("mode"); gain = p ("gain"); bass = p ("bass"); mid = p ("mid"); treble = p ("treble"); presence = p ("presence");
-    input = p ("input"); output = p ("output"); channel = p ("channel"); cab = p ("cab"); source = p ("source"); gate = p ("gate"); transpose = p ("transpose");
+    input = p ("input"); output = p ("output"); channel = p ("channel"); cab = p ("cab"); source = p ("source"); gate = p ("gate"); transpose = p ("transpose"); bpm = p ("bpm"); hostSync = p ("host_sync");
+    wahSync = p ("wah_sync"); choSync = p ("cho_sync"); dlySync = p ("dly_sync"); wahSens = p ("wah_sens"); choRate = p ("cho_rate"); dlyTime = params.getParameter ("dly_time");
     for (auto& d : pedalParams()) pedal.push_back (p (d.id));
     for (auto* id : reloadIds) params.addParameterListener (id, this);
     params.state.setProperty ("preset", "Default", nullptr);
@@ -96,6 +100,9 @@ void AmpProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::MidiBuffer
 {
     juce::ScopedNoDenormals noDenormals;
     const int total = buf.getNumSamples(), ins = getTotalNumInputChannels();
+
+    if (auto* head = getPlayHead())         // musikprogrammet berättar vilket tempo låten har
+        if (const auto where = head->getPosition(); where && where->getBpm() && *where->getBpm() > 1 && wrapperType != wrapperType_Standalone) hostBpm = (float) *where->getBpm();
 
     AmpSettings s;
     s.mode = (AmpMode) (int) mode->load();
@@ -151,7 +158,10 @@ void AmpProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::MidiBuffer
 // ---------------------------------------------------------------- filer
 juce::File AmpProcessor::userFolder (const juce::String& sub)
 {
-    auto f = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("Dropcsharp Amp Sim").getChildFile (sub);
+    auto f = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("RIGFORM");
+    // Första starten: ta med presets, IR och ampar från den gamla mappen. Originalen lämnas orörda.
+    if (const auto old = f.getSiblingFile ("Dropcsharp Amp Sim"); ! f.exists() && old.isDirectory()) old.copyDirectoryTo (f);
+    f = f.getChildFile (sub);
     f.createDirectory();
     return f;
 }
@@ -233,6 +243,11 @@ PedalSettings AmpProcessor::pedalSettings() const
     s.reverb = on(); s.reverbSize = v(); s.reverbTone = v(); s.reverbMix = v();
     s.wahMode = (int) v(); s.delayTape = on(); s.delayPing = on();
     s.doubler = on(); s.doubleSpread = v(); s.doubleLoose = v();
+    // Synkat till tempot: ratten väljer notvärde i stället för tid
+    const float beat = 60.0f / tempo();
+    if (*dlySync > 0.5f) s.delayMs = juce::jmin (3000.0f, 1000 * beat * noteFor (delayNotes, dlyTime->getValue()).beats);
+    if (*choSync > 0.5f) s.chorusHz = 1 / (beat * noteFor (sweepNotes, *choRate / 10).beats);
+    if (*wahSync > 0.5f) s.wahHz = 1 / (beat * noteFor (sweepNotes, *wahSens / 10).beats);
     return s;
 }
 
@@ -248,7 +263,7 @@ void AmpProcessor::startClone()
 {
     auto nams = userFolder ("Amps").findChildFiles (juce::File::findFiles, false, "*.nam");
     if (engine.nam.isLoaded() && ! nams.contains (engine.nam.file())) nams.insert (0, engine.nam.file());
-    clone.start (*input, nams);
+    clone.start (*input, juce::roundToInt (transpose->load()), nams);
 }
 
 juce::String AmpProcessor::useVersion (int index)
@@ -278,14 +293,14 @@ juce::String AmpProcessor::useVersion (int index)
     applyValues ({ { "mode", (float) (int) c.mode }, { "gain", c.gain }, { "cab", (float) customCab }, { "source", c.nam != juce::File() ? 1.0f : 0.0f },
                    { "comp_on", c.comp > 0 ? 1.0f : 0.0f }, { "comp_amt", c.comp > 0 ? c.comp : 5.0f },
                    { "rev_on", c.reverbMix > 0 ? 1.0f : 0.0f }, { "rev_mix", c.reverbMix > 0 ? c.reverbMix : 3.0f }, { "rev_size", c.reverbSize },
-                   { "mst_comp", c.master }, { "gate", 2.0f } });
+                   { "mst_comp", c.master }, { "gate", 2.0f }, { "transpose", transpose->load() } });
     notice.clear();
     params.state.setProperty ("preset", "Clone " + clone.referenceName.substring (0, 30) + " " + juce::String (index + 1), nullptr);
     return {};
 }
 
 // Uttag och ingångsnivå hör till gitarren och ljudkortet, inte till ljudet.
-static bool belongsToPreset (const juce::String& id) { return id != "channel" && id != "input"; }
+static bool belongsToPreset (const juce::String& id) { return id != "channel" && id != "input" && id != "bpm" && id != "host_sync"; }
 
 AmpProcessor::Values AmpProcessor::currentValues() const
 {
@@ -324,6 +339,7 @@ void AmpProcessor::loadFactoryPreset (int index)
     const auto& f = factoryPresets()[(size_t) index];
     Values v;
     for (auto& [id, value] : f.values) v.push_back ({ id, value });
+    v.push_back ({ "transpose", transpose->load() });      // stämningen hör till gitarren, så den får vara kvar
     applyValues (v);
     params.state.setProperty ("preset", f.name, nullptr);
 }
@@ -413,7 +429,7 @@ void AmpProcessor::refresh()
     const int want = (int) cab->load();
     if (want != loadedCab && want != noCab)
     {
-        const juce::File custom (want == customCab ? params.state.getProperty ("cabIR").toString() : juce::String());
+        const juce::File custom (want == customCab ? findFile (params.state.getProperty ("cabIR").toString(), "IRs") : juce::File());
         if (want == customCab && custom.existsAsFile())
             engine.cab.loadImpulseResponse (custom, C::Stereo::no, C::Trim::yes, 0, C::Normalise::yes);
         else
@@ -439,10 +455,10 @@ void AmpProcessor::setStateInformation (const void* data, int size)
     if (xml == nullptr || ! xml->hasTagName (params.state.getType())) return;
     params.replaceState (juce::ValueTree::fromXml (*xml));
     const auto wanted = currentValues();
-    if (auto p = params.state.getProperty ("acousticIR").toString(); p.isNotEmpty()) loadAcousticIR (p);
+    if (auto p = params.state.getProperty ("acousticIR").toString(); p.isNotEmpty()) loadAcousticIR (findFile (p, "IRs"));
     if (auto p = params.state.getProperty ("nam").toString(); p.isNotEmpty())
     {
-        loadNam (p);
+        loadNam (findFile (p, "Amps"));
         applyValues (wanted);
         notice.clear();
     }

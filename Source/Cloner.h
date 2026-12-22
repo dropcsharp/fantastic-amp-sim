@@ -55,13 +55,13 @@ public:
 
     std::function<bool (float, const juce::String&)> progress = [] (float, const juce::String&) { return true; };   // false = avbryt
 
-    Result run (Audio ref, Audio di, float inputDb, const juce::Array<juce::File>& nams)
+    Result run (Audio ref, Audio di, float inputDb, int transpose, const juce::Array<juce::File>& nams)
     {
         Result r;
         trim (ref); trim (di);
         if (ref.size() < rate * 1.5) { r.error = "The reference is too short. Use at least 3 seconds."; return r; }
         if (di.size() < rate * 1.5)  { r.error = "Your take is too short or too quiet."; return r; }
-        input = inputDb;
+        input = inputDb; semitones = transpose;
         const auto target = describe (ref);
 
         std::vector<Candidate> list;
@@ -181,7 +181,7 @@ public:
     {
         auto e = std::make_unique<AmpEngine>();
         e->prepare (rate, 512);
-        AmpSettings s; s.mode = c.mode; s.gain = c.gain; s.cabOn = false; s.inputDb = input; s.gate = 0;
+        AmpSettings s; s.mode = c.mode; s.gain = c.gain; s.cabOn = false; s.inputDb = input; s.gate = 0; s.transpose = semitones;
         s.pedals.comp = c.comp > 0; s.pedals.compAmount = c.comp;
         if (c.nam != juce::File()) { if (e->nam.load (c.nam).isNotEmpty()) return {}; s.useNam = true; }
         Audio y (di); Audio warm (9600, 0.0f);
@@ -401,5 +401,5 @@ private:
         return ir;
     }
 
-    float input = 0;
+    float input = 0; int semitones = 0;
 };

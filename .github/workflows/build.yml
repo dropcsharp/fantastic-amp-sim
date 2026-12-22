@@ -28,7 +28,7 @@ jobs:
           "$T" $N/example_audio/input.wav $N/example_models/wavenet_a1_standard.nam . riff
       - name: Packa
         run: |
-          D="Fantastic Amp Sim ${{ matrix.name }}"; mkdir "$D"
+          D="RIGFORM ${{ matrix.name }}"; mkdir "$D"
           A=build/FantasticAmpSim_artefacts/Release
           cp -R $A/Standalone/*.${{ matrix.name == 'Mac' && 'app' || 'exe' }} "$D/"
           cp -R $A/VST3/*.vst3 "$D/"
@@ -36,12 +36,12 @@ jobs:
           if [ "${{ matrix.name }}" = "Mac" ]; then
             cp -R $A/AU/*.component "$D/"
             for f in "$D"/*.app "$D"/*.vst3 "$D"/*.component; do codesign --force --deep -s - "$f"; done
-            ditto -c -k --keepParent "$D" "FantasticAmpSim-Mac.zip"
+            ditto -c -k --keepParent "$D" "RIGFORM-Mac.zip"
           else
-            7z a -tzip "FantasticAmpSim-Windows.zip" "$D"
+            7z a -tzip "RIGFORM-Windows.zip" "$D"
           fi
       - uses: actions/upload-artifact@v4
-        with: { name: "FantasticAmpSim-${{ matrix.name }}", path: "FantasticAmpSim-*.zip" }
+        with: { name: "RIGFORM-${{ matrix.name }}", path: "RIGFORM-*.zip" }
   release:
     needs: build
     runs-on: ubuntu-latest

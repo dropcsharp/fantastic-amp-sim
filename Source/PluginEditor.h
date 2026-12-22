@@ -1,18 +1,6 @@
 #pragma once
 #include "PluginProcessor.h"
-
-// Utseendet på rattar, knappar och menyer.
-class AmpLook : public juce::LookAndFeel_V4
-{
-public:
-    AmpLook();
-    juce::Colour accent { 0xffe8823a };
-    void drawRotarySlider (juce::Graphics&, int, int, int, int, float, float, float, juce::Slider&) override;
-    void drawButtonBackground (juce::Graphics&, juce::Button&, const juce::Colour&, bool, bool) override;
-    void drawButtonText (juce::Graphics&, juce::TextButton&, bool, bool) override;
-    void drawComboBox (juce::Graphics&, int, int, bool, int, int, int, int, juce::ComboBox&) override;
-    juce::Font getComboBoxFont (juce::ComboBox&) override { return juce::Font (juce::FontOptions (15.0f)); }
-};
+#include "Style.h"
 
 // Kloningen: tre steg, uppifrån och ner.
 class ClonePanel : public juce::Component
@@ -38,11 +26,11 @@ private:
     std::unique_ptr<juce::FileChooser> chooser;
 };
 
-// Själva panelen. Ritas alltid i 920x650 och skalas sedan till fönstret.
+// Själva panelen. Ritas alltid i 920x640 och skalas sedan till fönstret.
 class AmpPanel : public juce::Component, public juce::FileDragAndDropTarget, private juce::Timer
 {
 public:
-    static constexpr int W = 920, H = 650;
+    static constexpr int W = 920, H = 640;
     explicit AmpPanel (AmpProcessor&);
     ~AmpPanel() override;
     void paint (juce::Graphics&) override;
@@ -59,6 +47,9 @@ private:
         std::unique_ptr<APVTS::SliderAttachment> link;
     };
     void timerCallback() override;
+    void tapTempo();
+    std::vector<juce::TextButton*> extras() { return { &wahMode, &wahSync, &choSync, &tapeButton, &stereoButton, &dlySync }; }
+    juce::String drawnState;
     void updateMode();
     void drawTuner (juce::Graphics&, juce::Rectangle<float>);
     void stepTranspose (int);
@@ -77,22 +68,28 @@ private:
     int mode() const { return (int) proc.params.getRawParameterValue ("mode")->load(); }
 
     AmpProcessor& proc;
-    AmpLook look;
+    RigLook look;
     std::array<Knob, 8> knobs;
     std::array<juce::TextButton, 4> modeButtons;
 
     // En pedal: fotknapp med namnet på, plus en till tre rattar.
     struct Pedal
     {
-        juce::Rectangle<int> area; juce::Colour colour;
-        AmpLook look;
+        juce::Rectangle<int> area;
+        RigLook look;
         juce::TextButton button;
         std::unique_ptr<APVTS::ButtonAttachment> link;
         std::vector<std::unique_ptr<Knob>> knobs;
     };
     std::vector<std::unique_ptr<Pedal>> pedals;
-    juce::TextButton wahMode, tapeButton { "TAPE" }, stereoButton { "STEREO" };
-    std::unique_ptr<APVTS::ButtonAttachment> tapeLink, stereoLink;
+    juce::TextButton wahMode, tapeButton { "TAPE" }, stereoButton { "STEREO" }, wahSync { "SYNC" }, choSync { "SYNC" }, dlySync { "SYNC" };
+    std::unique_ptr<APVTS::ButtonAttachment> tapeLink, stereoLink, wahSyncLink, choSyncLink, dlySyncLink, followLink;
+    juce::Slider tempo { juce::Slider::LinearBar, juce::Slider::TextBoxLeft };
+    std::unique_ptr<APVTS::SliderAttachment> tempoLink;
+    juce::TextButton tap { "Tap" }, follow { "Host" };
+    std::vector<double> taps;
+    std::unique_ptr<juce::Drawable> logo; juce::Image developer;
+    juce::TooltipWindow tips { this, 700 };
     std::array<Knob, 5> masterKnobs;
     juce::TextButton masterButton { "MASTER" }, cloneButton { "CLONE" };
     ClonePanel clonePanel;
@@ -120,6 +117,8 @@ class AmpEditor : public juce::AudioProcessorEditor
 public:
     explicit AmpEditor (AmpProcessor& p) : AudioProcessorEditor (p), panel (p)
     {
+        // I det fristående programmet får även Audio settings, Options och namnlisten vår stil.
+        if (p.wrapperType == juce::AudioProcessor::wrapperType_Standalone) juce::LookAndFeel::setDefaultLookAndFeel (&*windowLook);
         addAndMakeVisible (panel);
         panel.setSize (AmpPanel::W, AmpPanel::H);
         setResizable (true, true);
@@ -127,8 +126,25 @@ public:
         setResizeLimits (AmpPanel::W * 7 / 10, AmpPanel::H * 7 / 10, AmpPanel::W * 2, AmpPanel::H * 2);
         setSize (AmpPanel::W, AmpPanel::H);
     }
-    void paint (juce::Graphics& g) override { g.fillAll (juce::Colour (0xff141210)); }
+    ~AmpEditor() override { if (processor.wrapperType == juce::AudioProcessor::wrapperType_Standalone) juce::LookAndFeel::setDefaultLookAndFeel (nullptr); }
+    // JUCE:s gula varningsrad ("input is muted") får våra färger
+    void parentHierarchyChanged() override
+    {
+        if (processor.wrapperType != juce::AudioProcessor::wrapperType_Standalone || getParentComponent() == nullptr || strip.getParentComponent() != nullptr) return;
+        for (auto* area : getParentComponent()->getChildren())
+            if (area != this)
+                for (auto* child : area->getChildren())
+                    if (auto* l = dynamic_cast<juce::Label*> (child))
+                    { l->setColour (juce::Label::textColourId, ui::text); area->addAndMakeVisible (strip, 0); strip.setBounds (0, 0, 4000, 200); return; }
+    }
+    void paint (juce::Graphics& g) override { g.fillAll (ui::background); }
     void resized() override { panel.setTransform (juce::AffineTransform::scale ((float) getWidth() / AmpPanel::W)); }
 private:
+    struct Strip : juce::Component
+    {
+        Strip() { setInterceptsMouseClicks (false, false); }
+        void paint (juce::Graphics& g) override { g.fillAll (ui::panel); g.setColour (ui::accent); g.fillRect (0, 0, 3, getHeight()); g.setColour (ui::border); g.fillRect (0, getParentHeight() - 1, getWidth(), 1); }
+    } strip;
+    juce::SharedResourcePointer<RigLook> windowLook;
     AmpPanel panel;
 };

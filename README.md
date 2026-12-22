@@ -1,4 +1,4 @@
-# Dropcsharp's Fantastic Amp Sim
+# RIGFORM
 
 En enkel gitarr-amp-sim för Mac och Windows, som eget program och som plugin (VST3, AU).
 Made by Lindberg Digital.
@@ -22,7 +22,7 @@ Made by Lindberg Digital.
    [x] Pedaler och presets
 3. [x] Kloning
 4. [x] Post-processor (kompressor, limiter, EQ)
-5. [ ] Slutlig design
+5. [x] Slutlig design
 
 ## Licens
 AGPLv3. Bygger på [JUCE](https://juce.com) (AGPLv3), Steinberg ASIO (GPLv3) och VST3 (MIT),

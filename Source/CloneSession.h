@@ -80,11 +80,11 @@ public:
     }
     Deck nowPlaying() const { return playing; }
 
-    void start (float inputDb, juce::Array<juce::File> nams)
+    void start (float inputDb, int transpose, juce::Array<juce::File> nams)
     {
         if (isThreadRunning() || reference.empty() || take.empty()) return;
         startDeck (Deck::none);
-        jobRef = reference; jobTake = take; input = inputDb; files = std::move (nams);
+        jobRef = reference; jobTake = take; input = inputDb; semitones = transpose; files = std::move (nams);
         done = false; amount = 0; setStatus ("Listening");
         startThread();
     }
@@ -108,7 +108,7 @@ private:
     {
         Cloner c;
         c.progress = [this] (float p, const juce::String& s) { amount = p; setStatus (s); return ! threadShouldExit(); };
-        auto r = c.run (jobRef, jobTake, input, files);
+        auto r = c.run (jobRef, jobTake, input, semitones, files);
         fresh.clear();
         for (auto& v : r.versions) fresh.push_back ({ v.setting, v.ir, v.preview });
         error = r.error; amount = 1; done = true;
@@ -154,5 +154,5 @@ private:
     std::atomic<Deck> playing { Deck::none };
     std::atomic<float> amount { 0 };
     juce::String text; std::vector<Version> fresh;
-    Audio jobRef, jobTake; juce::Array<juce::File> files; float input = 0;
+    Audio jobRef, jobTake; juce::Array<juce::File> files; float input = 0; int semitones = 0;
 };

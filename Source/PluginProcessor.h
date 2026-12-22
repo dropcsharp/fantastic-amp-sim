@@ -19,7 +19,7 @@ public:
 
     juce::AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override { return true; }
-    const juce::String getName() const override { return "Dropcsharp's Fantastic Amp Sim"; }
+    const juce::String getName() const override { return "RIGFORM"; }
     bool acceptsMidi() const override { return false; }
     bool producesMidi() const override { return false; }
     double getTailLengthSeconds() const override { return 0.5; }
@@ -50,6 +50,11 @@ public:
     void startClone();
     juce::String useVersion (int);          // ställer in alla rattar efter en klonad version
     CloneSession clone;
+
+    // Tempo: från låten i musikprogrammet, eller från BPM-rutan
+    bool followsHost() const { return hostBpm > 0 && *hostSync > 0.5f; }
+    float tempo() const { return followsHost() ? hostBpm.load() : bpm->load(); }
+    std::atomic<float> hostBpm { 0 };
 
     static juce::File userFolder (const juce::String& sub);
 
@@ -84,7 +89,8 @@ private:
     std::vector<std::atomic<float>*> pedal;
     juce::File cabFile;
     int loadedCab = -1;
-    std::atomic<float> *mode, *gain, *bass, *mid, *treble, *presence, *input, *output, *channel, *cab, *source, *gate, *transpose;
+    std::atomic<float> *mode, *gain, *bass, *mid, *treble, *presence, *input, *output, *channel, *cab, *source, *gate, *transpose, *bpm, *hostSync;
+    std::atomic<float> *wahSync, *choSync, *dlySync, *wahSens, *choRate; juce::RangedAudioParameter* dlyTime;
     float mute = 1;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (AmpProcessor)
 };
