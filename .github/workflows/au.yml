@@ -1,0 +1,25 @@
+name: AU-kontroll
+on:
+  push: { branches: [au-test] }
+permissions:
+  contents: read
+jobs:
+  auval:
+    strategy:
+      fail-fast: false
+      matrix: { os: [macos-latest, macos-14] }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - run: |
+          sw_vers
+          curl -sSL -o m.zip https://github.com/dropcsharp/fantastic-amp-sim/releases/download/bygge-9/RIGFORM-Mac.zip
+          ditto -x -k m.zip x
+          C="x/RIGFORM Mac/RIGFORM.component"
+          codesign --verify --deep --strict -v "$C" || true
+          sudo mkdir -p /Library/Audio/Plug-Ins/Components
+          sudo cp -R "$C" /Library/Audio/Plug-Ins/Components/
+          sudo killall -9 AudioComponentRegistrar || true
+          sleep 5
+          auval -a | grep -i lidi || echo "SYNS INTE I LISTAN"
+          auval -v aufx Dfas LiDi
