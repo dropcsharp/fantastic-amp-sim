@@ -1,6 +1,9 @@
 #pragma once
 #include "AmpEngine.h"
+#include <atomic>
 #include <functional>
+#include <mutex>
+#include <thread>
 #include <map>
 
 // ============================================================================
@@ -25,6 +28,13 @@ public:
         float reverbMix = 0, reverbSize = 5;       // mix 0 = av
         float master = 0;                          // kompression i mastern
         float loss = 1e9f;
+        // Ungefär hur hårt ampen drivs, i dB. Gör det möjligt att säga "renare" och "smutsigare".
+        float drive() const
+        {
+            if (nam != juce::File()) return gain * 4;
+            return mode == AmpMode::clean ? -4 + 2.6f * gain : mode == AmpMode::rhythm ? 12 + 4 * gain : 26 + 3.8f * gain;
+        }
+        juce::String label;                        // "Best match", "Cleaner" eller "Dirtier"
         juce::String name() const
         { return nam != juce::File() ? nam.getFileNameWithoutExtension() : mode == AmpMode::clean ? "Clean" : mode == AmpMode::rhythm ? "Rhythm" : "Lead"; }
     };
@@ -55,49 +65,72 @@ public:
         const auto target = describe (ref);
 
         std::vector<Candidate> list;
-        for (auto m : { AmpMode::clean, AmpMode::rhythm, AmpMode::lead })
-            for (float g : { 1.f, 3.f, 5.f, 7.f, 9.f }) { Candidate c; c.mode = m; c.gain = g; list.push_back (c); }
-        for (auto& f : nams) for (float g : { 2.f, 5.f, 8.f }) { Candidate c; c.mode = AmpMode::rhythm; c.nam = f; c.gain = g; list.push_back (c); }
-        const float total = (float) list.size() + 12; float done = 0;
-
-        // Provar en amp med olika mycket rum. Rummet är billigt att räkna, ampen är dyr.
-        auto test = [&] (Candidate c, bool fineRoom)
+        for (float k : { 0.f, 6.f })
         {
-            if (! progress (done++ / total, "Testing " + c.name() + ", gain " + juce::String (c.gain, 1))) return false;
-            const auto dry = render (di, c);
-            if (dry.empty()) return true;
-            for (float size : { 3.f, 6.f }) for (float mix : fineRoom ? std::vector<float> { 0, 1, 2, 3, 4, 5.5f, 7 } : std::vector<float> { 0, 2, 5 })
+            for (auto m : { AmpMode::clean, AmpMode::rhythm, AmpMode::lead })
+                for (float g : { 1.f, 3.f, 5.f, 7.f, 9.f }) { Candidate c; c.mode = m; c.gain = g; c.comp = k; list.push_back (c); }
+            for (auto& f : nams) for (float g : { 2.f, 5.f, 8.f }) { Candidate c; c.mode = AmpMode::rhythm; c.nam = f; c.gain = g; c.comp = k; if (k <= 0 || g < 6) list.push_back (c); }
+        }
+        std::atomic<int> done { 0 }; const float total = (float) list.size() + 10; bool cancelled = false; std::mutex gate;
+
+        // Provar en amp med olika mycket rum. Flera ampar provas samtidigt, en per processorkärna.
+        auto testAll = [&] (const std::vector<Candidate>& jobs, bool fineRoom)
+        {
+            std::vector<std::vector<Candidate>> found (jobs.size()); std::atomic<size_t> next { 0 };
+            auto work = [&]
             {
-                if (mix <= 0 && size > 3) continue;
-                c.reverbMix = mix; c.reverbSize = size;
-                c.loss = compare (target, describe (mix > 0 ? room (dry, c) : dry));
-                // Vid nästan lika resultat vinner det enklare ljudet: mindre gain, mindre rum.
-                c.loss += 0.012f * (c.gain + (c.mode == AmpMode::clean ? 0 : c.mode == AmpMode::rhythm ? 5 : 10)) + 0.02f * mix + 0.02f * c.comp;
-                if (std::isfinite (c.loss) && c.loss < 1e8f) r.tried.push_back (c);
-            }
-            return true;
+                for (size_t i; (i = next++) < jobs.size();)
+                {
+                    auto c = jobs[i];
+                    { const std::lock_guard<std::mutex> l (gate); if (cancelled || ! progress (0.9f * (float) done++ / total, "Testing " + c.name() + ", gain " + juce::String (c.gain, 1))) { cancelled = true; return; } }
+                    const auto dry = render (di, c);
+                    if (dry.empty()) continue;
+                    for (float size : { 3.f, 7.f }) for (float mix : fineRoom ? std::vector<float> { 0, 1, 2, 3.5f, 5, 7, 9 } : std::vector<float> { 0, 2, 5, 9 })
+                    {
+                        if (mix <= 0 && size > 3) continue;
+                        c.reverbMix = mix; c.reverbSize = size;
+                        c.loss = compare (target, describe (mix > 0 ? room (dry, c) : dry)) + 0.003f * juce::jmax (0.f, c.drive());   // vid lika resultat vinner det renare
+                        if (std::isfinite (c.loss) && c.loss < 1e8f) found[i].push_back (c);
+                    }
+                }
+            };
+            std::vector<std::thread> crew; const int extra = juce::jlimit (0, 5, juce::SystemStats::getNumPhysicalCpus() - 2);
+            for (int i = 0; i < extra; ++i) crew.emplace_back (work);
+            work(); for (auto& t : crew) t.join();
+            for (auto& f : found) r.tried.insert (r.tried.end(), f.begin(), f.end());
+            std::stable_sort (r.tried.begin(), r.tried.end(), [] (auto& x, auto& y) { return x.loss < y.loss; });
+            return ! cancelled;
         };
-        auto sortTried = [&] { std::stable_sort (r.tried.begin(), r.tried.end(), [] (auto& a, auto& b) { return a.loss < b.loss; }); };
         auto stop = [&] { r.error = "Cancelled"; return r; };
-        for (auto& c : list) if (! test (c, false)) return stop();
-        sortTried();
+        if (! testAll (list, false)) return stop();
         if (r.tried.empty()) { r.error = "Couldn't analyse these recordings."; return r; }
 
-        // Finslipa vinnaren: gain i mindre steg och kompressor före ampen
+        // Finslipa vinnaren: gain och kompressor i mindre steg
         for (float step : { 1.f, 0.5f })
         {
-            const auto c = r.tried.front();
-            for (float d : { -step, step }) { auto n = c; n.gain = juce::jlimit (0.f, 10.f, c.gain + d); if (n.gain != c.gain && ! test (n, true)) return stop(); }
-            sortTried();
+            const auto c = r.tried.front(); std::vector<Candidate> near;
+            for (float d : { -step, 0.f, step }) { auto n = c; n.gain = juce::jlimit (0.f, 10.f, c.gain + d); if (d == 0) { n.comp = c.comp > 0 ? c.comp - 3 * step : 3; } near.push_back (n); }
+            if (! testAll (near, true)) return stop();
         }
-        { const auto c = r.tried.front(); for (float k : { 3.f, 6.f }) { auto n = c; n.comp = k; if (! test (n, true)) return stop(); } sortTried(); }
-        // Den bästa, plus de två bästa med ANDRA ampar. Örat får avgöra till sist.
-        std::vector<Candidate> finalists;
-        for (auto& c : r.tried)
+
+        // Är flera gain-lägen i praktiken lika bra? Ta mitten i stället för en slumpmässig kant.
         {
-            bool seen = false; for (auto& f : finalists) seen |= f.name() == c.name();
-            if (! seen && finalists.size() < 3) finalists.push_back (c);
+            const auto top = r.tried.front(); std::map<float, Candidate> level;
+            for (auto& c : r.tried) if (c.name() == top.name() && c.loss < top.loss * 1.025f && level.count (c.gain) == 0) level[c.gain] = c;
+            const float mid = 0.5f * (level.begin()->first + level.rbegin()->first); Candidate pick = top;
+            for (auto& [g, c] : level) if (std::abs (g - mid) < std::abs (pick.gain - mid)) pick = c;
+            pick.loss = top.loss - 1e-4f; r.tried.insert (r.tried.begin(), pick);
         }
+
+        // Den bästa, plus den bästa lite renare och den bästa lite smutsigare. Örat får avgöra till sist.
+        std::vector<Candidate> finalists { r.tried.front() }; finalists[0].label = "Best match";
+        for (int dir : { -1, 1 })
+            for (auto& c : r.tried)
+            {
+                const bool same = (c.nam == juce::File()) == (finalists[0].nam == juce::File()) && (c.nam == juce::File() || c.nam == finalists[0].nam);
+                const float d = (float) dir * (c.drive() - finalists[0].drive());
+                if (same && d > 3 && d < 10) { finalists.push_back (c); finalists.back().label = dir < 0 ? "Cleaner" : "Dirtier"; break; }
+            }
         for (auto& c : finalists)
         {
             if (! progress (0.9f + 0.03f * (float) r.versions.size(), "Building version " + juce::String (r.versions.size() + 1))) return stop();
@@ -240,9 +273,9 @@ public:
     // Hur mycket som skiljer EFTER att klangfärgen rättats, och oberoende av volym över tid.
     // I ren ton dör diskanten före basen. Med dist hänger övertonerna kvar. Det syns här,
     // och varken EQ eller kompression i mixen kan dölja det.
-    static float compare (const Features& a, const Features& b)
+    // Delar: bas, mellan, diskant (hur banden rör sig), täthet, och hur orimlig EQ som krävs
+    static std::array<float, 6> parts (const Features& a, const Features& b)
     {
-        if (std::isnan (a.mean) || std::isnan (b.mean)) return 1e9f;
         const float top = *std::max_element (a.power.begin(), a.power.end());
         std::array<float, bands> floor {}, shift {};
         for (size_t k = 0; k < bands; ++k)
@@ -264,15 +297,40 @@ public:
             return out;
         };
         auto ra = relative (a, true), rb = relative (b, false);
-        double lev = 0, den = 0, wl = 0, wd = 0;
+        std::array<double, 3> lev {}, wl { 1e-6, 1e-6, 1e-6 }; double den = 0, sden = 0, wd = 1e-6;
         for (size_t k = 0; k < bands; ++k)
         {
-            const double hz = bandHz ((int) k), c = juce::jlimit (0.0, 1.0, (a.power[k] - top + 55) / 25.0) * (hz < 3500 ? 1 : 0.35);
+            const double hz = bandHz ((int) k), c = juce::jlimit (0.0, 1.0, (a.power[k] - top + 55) / 25.0);
+            const size_t g = hz < 600 ? 0 : hz < 2200 ? 1 : 2;
             double l = 0, d = 0; for (double q : { .1, .25, .4, .55, .7, .85, .95 }) l += std::abs (at (ra[k], q) - at (rb[k], q)) / 7;
-            for (size_t q = 0; q < 3; ++q) d += std::abs (a.dense[k][q] - b.dense[k][q]) / 3;
-            lev += c * l; wl += c; const double cd = hz > 140 && hz < 2600 ? c : 0; den += cd * d; wd += cd;
+            for (size_t q = 0; q < 3; ++q) { d += std::abs (a.dense[k][q] - b.dense[k][q]) / 3; }
+            lev[g] += c * l; wl[g] += c; const double cd = hz > 140 && hz < 2600 ? c : 0; den += cd * d; sden += cd * (b.dense[k][1] - a.dense[k][1]); wd += cd;
         }
-        return (float) (lev / wl + den / juce::jmax (0.01, wd));
+        // Skillnaden i klangfärg ska kunna vara ett kabinett. Krävs något helt annat är det fel amp.
+        static const auto cabShape = []
+        {
+            std::array<double, fine> m {};
+            for (int t = 0; t < 4; ++t)
+            {
+                const auto ir = makeCabIR (t, rate); std::vector<float> h (16384, 0.f); std::copy_n (ir.getReadPointer (0), ir.getNumSamples(), h.begin());
+                juce::dsp::FFT f (13); f.performFrequencyOnlyForwardTransform (h.data());
+                for (int b2 = 0; b2 < fine; ++b2) m[(size_t) b2] += todb ((double) h[(size_t) (fineHz (b2) * 8192 / rate)] * h[(size_t) (fineHz (b2) * 8192 / rate)]) / 4;
+            }
+            double mean = 0; int n = 0; for (int b2 = 0; b2 < fine; ++b2) if (fineHz (b2) > 100 && fineHz (b2) < 5000) { mean += m[(size_t) b2]; ++n; }
+            for (auto& v : m) v -= mean / n; return m;
+        }();
+        double eq = 0; int n = 0;
+        for (int k = 0; k < fine; ++k)
+            if (const double hz = fineHz (k); hz > 100 && hz < 7000)
+            { const double need = (a.ltas[(size_t) k] - a.mean) - (b.ltas[(size_t) k] - b.mean) - cabShape[(size_t) k]; eq += juce::jmax (0.0, std::abs (need) - 3.0); ++n; }
+        return { (float) (lev[0] / wl[0]), (float) (lev[1] / wl[1]), (float) (lev[2] / wl[2]), (float) (den / wd), (float) (sden / wd), (float) (eq / n) };
+    }
+    static float compare (const Features& a, const Features& b)
+    {
+        if (std::isnan (a.mean) || std::isnan (b.mean)) return 1e9f;
+        const auto p = parts (a, b);
+        // Vikterna är inställda på 30 påhittade klipp med känt facit (CloneLab --table).
+        return 0.5f * p[0] + 0.1f * p[1] + 0.03f * p[2] + 0.85f * p[3] + 0.3f * p[5];
     }
 
     // Skillnad i hur volymen rör sig: anslag, sustain och hur jämnt det är
@@ -293,12 +351,12 @@ public:
 
 private:
     static float todb (double p) { return (float) (10 * std::log10 (p + 1e-12)); }
-    static void trim (Audio& x)     // klipp bort tystnad i början och slutet, max 16 sekunder
+    static void trim (Audio& x)     // klipp bort tystnad i början och slutet, max 12 sekunder
     {
         float peak = 0; for (float v : x) peak = juce::jmax (peak, std::abs (v));
         if (peak < 1e-3f) { x.clear(); return; }
         size_t a = 0, b = x.size(); while (a < b && std::abs (x[a]) < peak * 0.03f) ++a; while (b > a && std::abs (x[b - 1]) < peak * 0.01f) --b;
-        b = juce::jmin (b, a + (size_t) (rate * 16)); x = Audio (x.begin() + (long) a, x.begin() + (long) b);
+        b = juce::jmin (b, a + (size_t) (rate * 12)); x = Audio (x.begin() + (long) a, x.begin() + (long) b);
     }
 
     // Skillnaden i klangfärg blir en IR, precis som ett kabinett.
@@ -312,6 +370,12 @@ private:
             const float trust = juce::jlimit (0.f, 1.f, (want.ltas[(size_t) b] - peak + 75) / 15);      // under -75 dB är det bara brus
             eq[(size_t) b] = juce::jlimit (-limit * 1.6f, limit, (want.ltas[(size_t) b] - want.mean) - (have.ltas[(size_t) b] - have.mean));
             if (trust < 1 && b > 0) eq[(size_t) b] = trust * eq[(size_t) b] + (1 - trust) * juce::jmin (eq[(size_t) b], eq[(size_t) b - 1] - (old ? 0.f : 1.5f));
+        }
+        // Höj inte diskanten mer än mellanregistret. Annars blåses fuzz och brus upp.
+        if (! old)
+        {
+            float top = -99; for (int b = 0; b < fine; ++b) if (fineHz (b) > 1500 && fineHz (b) < 4500) top = juce::jmax (top, eq[(size_t) b]);
+            for (int b = 0; b < fine; ++b) if (fineHz (b) >= 4500) eq[(size_t) b] = juce::jmin (eq[(size_t) b], top + 2);
         }
         std::vector<float> oldMag;
         if (old) { oldMag.assign ((size_t) N * 2, 0.f); std::copy_n (old->getReadPointer (0), old->getNumSamples(), oldMag.begin()); fft.performFrequencyOnlyForwardTransform (oldMag.data()); }

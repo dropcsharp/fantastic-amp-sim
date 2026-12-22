@@ -622,7 +622,7 @@ void ClonePanel::tick()
         if (v.isVisible())
         {
             const auto& s = c.versions[(size_t) i].setting;
-            v.setButtonText (String (i + 1) + ": " + s.name().substring (0, 14) + ", gain " + String (s.gain, 1));
+            v.setButtonText (s.label + ": " + s.name().substring (0, 14) + " " + String (s.gain, 1));
         }
     }
     if (isVisible()) repaint();
@@ -638,11 +638,11 @@ void ClonePanel::paint (Graphics& g)
         g.setColour (plate); g.setFont (font (17, true)); g.drawText (title, 68, y + 12, 330, 24, Justification::centredLeft);
         g.setColour (dim); g.setFont (font (13.5f)); g.drawFittedText (text, 68, y + 36, 350, 36, Justification::topLeft, 2, 0.9f);
     };
-    step (1, 0, 88, "The sound you want", c.referenceName.isNotEmpty() ? c.referenceName : "A few seconds of guitar only. No drums, bass or vocals.");
+    step (1, 0, 88, "The sound you want", c.referenceName.isNotEmpty() ? c.referenceName : "5 to 12 seconds of guitar only. No drums, bass or vocals.");
     const auto seconds = [] (double s) { return String (s, 1) + " s"; };
     step (2, 96, 116, "You, playing the same thing", c.isRecording() ? "Recording " + seconds (c.recordedSeconds())
           : c.takeName.isNotEmpty() ? c.takeName + ", " + seconds ((double) c.take.size() / Cloner::rate) : "Play the same riff. It's recorded dry, whatever amp you hear.");
-    step (3, 220, 154, "Clone", c.isRunning() ? c.status() : c.versions.empty() ? "Tries every amp here, and the NAM files in your Amps folder." : "Same tone, different amps. Trust your ears.");
+    step (3, 220, 154, "Clone", c.isRunning() ? c.status() : c.versions.empty() ? "Tries every amp here, and the NAM files in your Amps folder." : "Same tone, different amounts of dirt. Trust your ears.");
     if (c.isRecording())
     {
         const float db = Decibels::gainToDecibels (inputLevel, -60.0f);
