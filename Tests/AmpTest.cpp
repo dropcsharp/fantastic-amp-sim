@@ -43,6 +43,24 @@ static RunResult run (AmpProcessor& p, const AudioBuffer<float>& di, double sr, 
 }
 static String db (float x) { return String (Decibels::gainToDecibels (x, -120.0f), 1).paddedLeft (' ', 7); }
 
+// Ett påhittat riff med simulerade strängar, för att testa kloningen utan någons musik.
+static File fakeRiff (int seed, bool throughAmp)
+{
+    Random rnd (seed); const int sr = 48000, n = sr * 7; Cloner::Audio x ((size_t) n, 0.0f);
+    const double notes[] = { 110, 164.8, 220, 146.8, 196, 246.9, 98, 293.7, 130.8, 220, 329.6, 110 };
+    for (int k = 0; k < 14; ++k)
+    {
+        const int len = (int) (sr / notes[k % 12]); std::vector<float> s ((size_t) len); float lp = 0;
+        for (auto& v : s) { lp += (0.35f + 0.1f * (float) seed) * (rnd.nextFloat() - 0.5f - lp); v = lp; }
+        const int at = k * sr / 2 + rnd.nextInt (900);
+        for (int i = 0; i + at < n && i < sr; ++i) { auto& a = s[(size_t) (i % len)]; x[(size_t) (i + at)] += a * 0.6f; a = 0.498f * (a + s[(size_t) ((i + 1) % len)]); }
+    }
+    if (throughAmp) { Cloner c; Cloner::Candidate k; k.mode = AmpMode::rhythm; k.gain = 7; x = Cloner::convolve (c.render (x, k), makeCabIR (1, sr)); }
+    const auto f = File::createTempFile (".wav"); WavAudioFormat wf; const float* ch[] = { x.data() };
+    std::unique_ptr<AudioFormatWriter> w (wf.createWriterFor (new FileOutputStream (f), sr, 1, 24, {}, 0)); w->writeFromFloatArrays (ch, 1, n);
+    return f;
+}
+
 int main (int argc, char** argv)
 {
     ScopedJuceInitialiser_GUI gui;
@@ -191,7 +209,7 @@ int main (int argc, char** argv)
         const double sr = 48000; auto di = readWav (wav, sr); di.applyGain (0.35f / di.getMagnitude (0, di.getNumSamples()));
         set (*p, "mode", 1); set (*p, "gate", 0);
         const auto ref = run (*p, di, sr, 128);
-        const char* ids[] = { "comp_on", "wah_on", "drv_on", "bst_on", "cho_on", "dly_on", "rev_on" };
+        const char* ids[] = { "comp_on", "wah_on", "drv_on", "bst_on", "dbl_on", "cho_on", "dly_on", "rev_on" };
         for (auto* id : ids)
         {
             set (*p, id, 1);
@@ -199,21 +217,31 @@ int main (int argc, char** argv)
             double e = 0, d = 0, w = 0, a = 0;
             for (int i = 0; i < di.getNumSamples(); ++i) { const double x = ref.audio.getSample (0, i), y = r.audio.getSample (0, i), z = r.right.getSample (0, i); e += x * x; d += (x - y) * (x - y); w += (y - z) * (y - z); a += y * y; }
             std::cout << "Pedal " << String (id).paddedRight (' ', 8) << " rms" << db (r.rms) << " (utan" << db (ref.rms) << ") peak" << db (r.peak) << "  andring " << String (std::sqrt (d / e), 2) << "  stereo " << String (std::sqrt (w / a), 2) << "  cpu " << String (r.cpu, 1) << "%\n";
-            check (r.finite && std::sqrt (d / e) > 0.05, id);
+            check (r.finite && std::sqrt (d / e) + std::sqrt (w / a) > 0.05, id);
+        }
+        // Extralägena
+        for (auto [on, id, value] : { std::tuple { "wah_on", "wah_mode", 1.0f }, std::tuple { "wah_on", "wah_mode", 2.0f }, std::tuple { "dly_on", "dly_tape", 1.0f }, std::tuple { "dly_on", "dly_ping", 1.0f }, std::tuple { "comp_on", "mst_comp", 8.0f }, std::tuple { "comp_on", "mst_loud", 12.0f } })
+        {
+            set (*p, on, 1); set (*p, id, value);
+            const auto r = run (*p, di, sr, 128); double w = 0, a = 0;
+            for (int i = 0; i < di.getNumSamples(); ++i) { const double y = r.audio.getSample (0, i), z = r.right.getSample (0, i); w += (y - z) * (y - z); a += y * y; }
+            std::cout << "Lage " << String (id).paddedRight (' ', 9) << value << " rms" << db (r.rms) << " peak" << db (r.peak) << "  stereo " << String (std::sqrt (w / a), 2) << "\n";
+            check (r.finite && r.peak <= 1 && r.rms > 0.01f, id); if (String (id) == "dly_ping") check (std::sqrt (w / a) > 0.05, "delay i stereo");
+            set (*p, on, 0); set (*p, id, 0);
         }
         for (auto* q : p->getParameters()) if (auto* z = dynamic_cast<RangedAudioParameter*> (q); z->paramID.containsChar ('_')) z->setValueNotifyingHost (1.0f);
         const auto all = run (*p, di, sr, 128);
         std::cout << "Alla pedaler pa max: peak" << db (all.peak) << "  cpu " << String (all.cpu, 1) << "%\n";
         check (all.finite && all.peak <= 1, "alla pedaler pa max");
         // Tystnad efteråt: klingar det ut i stället för att skena?
-        AudioBuffer<float> b (2, 128); MidiBuffer m; for (auto* id : ids) set (*p, id, 0); set (*p, "dly_fb", 5); set (*p, "rev_size", 5);
+        AudioBuffer<float> b (2, 128); MidiBuffer m; for (auto* id : ids) set (*p, id, 0); set (*p, "dly_time", 300); set (*p, "dly_fb", 5); set (*p, "rev_size", 5); set (*p, "mst_loud", 0); set (*p, "mst_comp", 0);
         for (int k = 0; k < 48000 * 14 / 128; ++k) { b.clear(); p->processBlock (b, m); }
         check (b.getMagnitude (0, 128) < 1e-3f, "ekot dor ut " + String (b.getMagnitude (0, 128)));
         // Knäpp-test: trampa pedaler medan en mjuk ton ligger på
         p->loadFactoryPreset (0); set (*p, "mode", 0); p->prepareToPlay (sr, 128); double ph = 0; float last = 0, jumpMax = 0;
         for (int k = 0; k < 1500; ++k)
         {
-            if (k > 100 && k % 100 == 0) { auto* id = ids[(k / 100) % 7]; set (*p, id, *p->params.getRawParameterValue (id) > 0.5f ? 0.0f : 1.0f); }
+            if (k > 100 && k % 100 == 0) { auto* id = ids[(k / 100) % 8]; set (*p, id, *p->params.getRawParameterValue (id) > 0.5f ? 0.0f : 1.0f); }
             for (int i = 0; i < 128; ++i) { ph += MathConstants<double>::twoPi * 110 / sr; b.setSample (0, i, (float) (0.05 * std::sin (ph))); b.setSample (1, i, 0); }
             p->processBlock (b, m);
             for (int i = 0; i < 128; ++i) { const float y = b.getSample (0, i); if (k > 20) jumpMax = jmax (jumpMax, std::abs (y - last)); last = y; }
@@ -240,6 +268,41 @@ int main (int argc, char** argv)
         check (q.presetName() == name && ! q.presetChanged(), "preset namn");
         for (int i = 0; i < 8; ++i) { q.loadFactoryPreset (i); auto di = readWav (wav, 48000); di.applyGain (0.35f / di.getMagnitude (0, di.getNumSamples())); const auto r = run (q, di, 48000, 128); std::cout << "Preset " << q.presetName().paddedRight (' ', 16) << " rms" << db (r.rms) << " peak" << db (r.peak) << "\n"; check (r.finite && r.rms > 0.01f, "fabrikspreset"); }
         file.deleteFile(); AmpProcessor::userFolder ("Amps").getChildFile ("fas test amp.nam").deleteFile();
+    }
+    // Kloning genom hela programmet: spela in, klona, och kontrollera att motorn låter som förhandslyssningen
+    if (argc > 4)
+    {
+        const bool made = String (argv[4]) == "riff";
+        const File refFile = made ? fakeRiff (1, true) : File::getCurrentWorkingDirectory().getChildFile (argv[4]), diFile = made ? fakeRiff (2, false) : File::getCurrentWorkingDirectory().getChildFile (argv[5]);
+        AmpProcessor q; const int B = 128; q.setPlayConfigDetails (2, 2, 48000, B); q.prepareToPlay (48000, B); AudioBuffer<float> b (2, B); MidiBuffer m;
+        check (q.clone.loadReference (refFile).isEmpty(), "lasa referens");
+        auto di = readWav (diFile, 48000);
+        q.clone.startRecording (true);
+        for (int pos = 0; pos + B <= di.getNumSamples(); pos += B) { for (int c = 0; c < 2; ++c) b.copyFrom (c, 0, di, 0, pos, B); q.processBlock (b, m); }
+        q.clone.stopRecording();
+        double e = 0; for (size_t i = 0; i < q.clone.take.size(); ++i) e = jmax (e, (double) std::abs (q.clone.take[i] - di.getSample (0, (int) i)));
+        check (e < 1e-6, "inspelningen ar torr och exakt");
+        q.startClone(); while (q.clone.isRunning()) Thread::sleep (50);
+        check (q.clone.takeFinished() && q.clone.versions.size() == 3, "tre versioner");
+        if (made && ! q.clone.versions.empty()) check (q.clone.versions[0].setting.mode != AmpMode::clean, "distat ljud ska inte bli clean");
+        if (argc > 6)      // bild av varje vy
+        {
+            std::unique_ptr<AudioProcessorEditor> ed (q.createEditor());
+            std::function<void (Component&, const String&)> press = [&] (Component& c, const String& t) { if (auto* b = dynamic_cast<TextButton*> (&c); b && b->getButtonText() == t) b->setToggleState (true, sendNotificationSync); for (auto* k : c.getChildren()) press (*k, t); };
+            for (String v : { "MASTER", "CLONE" }) { press (*ed, v); File o (File::getCurrentWorkingDirectory().getChildFile ("view_" + v + ".png")); o.deleteFile(); FileOutputStream s (o); PNGImageFormat().writeImageToStream (ed->createComponentSnapshot (ed->getLocalBounds()), s); }
+        }
+        for (int v = 0; v < (int) q.clone.versions.size(); ++v)
+        {
+            check (q.useVersion (v).isEmpty(), "anvand version"); set (q, "gate", 0);
+            const auto r = run (q, di, 48000, B);
+            Cloner::Audio x ((size_t) di.getNumSamples()); for (size_t i = 0; i < x.size(); ++i) x[i] = 0.5f * (r.audio.getSample (0, (int) i) + r.right.getSample (0, (int) i));
+            const auto f = Cloner::describe (x), g = Cloner::describe (q.clone.versions[(size_t) v].preview), t = Cloner::describe (q.clone.reference);
+            auto diff = [] (const Cloner::Features& a, const Cloner::Features& c) { double s = 0; int n = 0; for (int k = 9; k < 76; ++k) { const double d = a.ltas[(size_t) k] - a.mean - c.ltas[(size_t) k] + c.mean; s += d * d; ++n; } return std::sqrt (s / n); };
+            const auto& c = q.clone.versions[(size_t) v].setting;
+            std::cout << "Klon " << v + 1 << ": " << c.name() << " gain " << c.gain << " comp " << c.comp << " reverb " << c.reverbMix << " master " << c.master << "  klangfel mot lat " << String (diff (f, t), 2) << " dB, mot forhandslyssning " << String (diff (f, g), 2) << " dB\n";
+            check (diff (f, t) < 1.5, "klonen matchar i pluginet");
+            if (argc > 6) { File o (File::getCurrentWorkingDirectory().getChildFile (argv[6] + String (v + 1) + ".wav")); o.deleteFile(); AudioBuffer<float> st (2, di.getNumSamples()); st.copyFrom (0, 0, r.audio, 0, 0, st.getNumSamples()); st.copyFrom (1, 0, r.right, 0, 0, st.getNumSamples()); st.applyGain (0.13f / jmax (1e-5f, r.rms)); WavAudioFormat wf; std::unique_ptr<AudioFormatWriter> w (wf.createWriterFor (new FileOutputStream (o), 48000, 2, 24, {}, 0)); w->writeFromAudioSampleBuffer (st, 0, st.getNumSamples()); }
+        }
     }
     std::cout << (fails ? "TEST MISSLYCKADES\n" : "ALLA TESTER OK\n");
     p.reset();

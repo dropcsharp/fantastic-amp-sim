@@ -22,6 +22,11 @@ SOM PLUGIN (valfritt)
 HORS DIN RENA GITARR VID SIDAN OM?
    Stang av Direct Monitor pa Focusrite-kortet. Da skickar det inte gitarren rakt ut i horlurarna.
 
+KLONA ETT LJUD
+   1. Klicka CLONE och ladda ett klipp med bara gitarr, garna 5 till 15 sekunder.
+   2. Spela in samma riff. Det spelas alltid in torrt.
+   3. Klicka Clone it, jamfor versionerna och spara den basta med Save.
+
 PRESETS
    Save sparar allt i Dokument/Dropcsharp Amp Sim. Kopiera hela den mappen till en
    annan dator for att dela dina ljud, inklusive IR och NAM.

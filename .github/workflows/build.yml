@@ -25,7 +25,7 @@ jobs:
         run: |
           N=build/_deps/namcore-src
           T=$(find build/AmpTest_artefacts/Release -type f \( -name AmpTest -o -name AmpTest.exe \) | head -1)
-          "$T" $N/example_audio/input.wav $N/example_models/wavenet_a1_standard.nam
+          "$T" $N/example_audio/input.wav $N/example_models/wavenet_a1_standard.nam . riff
       - name: Packa
         run: |
           D="Fantastic Amp Sim ${{ matrix.name }}"; mkdir "$D"

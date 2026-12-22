@@ -1,6 +1,7 @@
 #pragma once
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "AmpEngine.h"
+#include "CloneSession.h"
 
 // Kopplar ihop ljudmotorn med rattarna, och med datorns ljudkort eller en DAW.
 class AmpProcessor : public juce::AudioProcessor,
@@ -46,6 +47,10 @@ public:
     bool presetChanged() const;
     juce::String takeNotice() { auto n = notice; notice.clear(); return n; }
 
+    void startClone();
+    juce::String useVersion (int);          // ställer in alla rattar efter en klonad version
+    CloneSession clone;
+
     static juce::File userFolder (const juce::String& sub);
 
     juce::AudioProcessorValueTreeState params;
@@ -65,12 +70,15 @@ private:
     juce::File keepCopy (const juce::String& path, const char* folder) const;
     static juce::File findFile (const juce::String& path, const char* folder);
     PedalSettings pedalSettings() const;
+    MasterSettings masterSettings() const;
 
     AmpEngine engine;
     PostPedals post;
+    Master master;
     juce::SmoothedValue<float> outGain { 1.0f };
     juce::AudioBuffer<float> mono, right;
     juce::String notice;
+    juce::File lastCloneIR; bool lastCloneSaved = true;
     bool cabTurnedOffByNam = false;
     Values clean;       // rattarna som de stod när ljudet laddades
     std::vector<std::atomic<float>*> pedal;

@@ -58,7 +58,7 @@ void AmpLook::drawButtonBackground (Graphics& g, Button& b, const Colour&, bool 
 void AmpLook::drawButtonText (Graphics& g, TextButton& b, bool, bool)
 {
     g.setColour (b.getToggleState() ? ink : plate);
-    g.setFont (font (b.getHeight() < 30 ? 13.5f : b.getClickingTogglesState() ? 17.0f : 14.5f, b.getClickingTogglesState()));
+    g.setFont (font (b.getWidth() < 50 && b.getClickingTogglesState() ? 10.0f : b.getHeight() < 26 ? 11.5f : b.getHeight() < 30 ? 13.5f : b.getClickingTogglesState() ? 17.0f : 14.5f, b.getClickingTogglesState()));
     g.drawText (b.getButtonText(), b.getLocalBounds(), Justification::centred);
 }
 
@@ -72,7 +72,7 @@ void AmpLook::drawComboBox (Graphics& g, int w, int h, bool, int, int, int, int,
 }
 
 // ---------------------------------------------------------------- panelen
-AmpPanel::AmpPanel (AmpProcessor& p) : proc (p)
+AmpPanel::AmpPanel (AmpProcessor& p) : proc (p), clonePanel (p)
 {
     setLookAndFeel (&look);
     const char* ids[]   = { "input", "gain", "bass", "mid", "treble", "presence", "output", "gate" };
@@ -131,6 +131,7 @@ AmpPanel::AmpPanel (AmpProcessor& p) : proc (p)
         { "WAH",    "wah_on",  0xffa57bd8, { {"wah_sens","SENS"}, {"wah_q","PEAK"} } },
         { "DRIVE",  "drv_on",  0xff7fb85a, { {"drv_gain","DRIVE"}, {"drv_tone","TONE"}, {"drv_lvl","LEVEL"} } },
         { "BOOST",  "bst_on",  0xffe05a4f, { {"bst_db","BOOST"} } },
+        { "DOUBLER","dbl_on",  0xffc98bb0, { {"dbl_spread","SPREAD"}, {"dbl_loose","LOOSE"} } },
         { "CHORUS", "cho_on",  0xff45b5c4, { {"cho_rate","RATE"}, {"cho_depth","DEPTH"}, {"cho_mix","MIX"} } },
         { "DELAY",  "dly_on",  0xffd9a441, { {"dly_time","TIME"}, {"dly_fb","REPEATS"}, {"dly_mix","MIX"} } },
         { "REVERB", "rev_on",  0xffb9b3a6, { {"rev_size","SIZE"}, {"rev_tone","TONE"}, {"rev_mix","MIX"} } } };
@@ -164,6 +165,32 @@ AmpPanel::AmpPanel (AmpProcessor& p) : proc (p)
         pedals.push_back (std::move (d));
     }
 
+    // Extraval på pedalerna
+    wahMode.onClick = [this] { auto* q = proc.params.getParameter ("wah_mode"); const int m = ((int) *proc.params.getRawParameterValue ("wah_mode") + 1) % 3; q->setValueNotifyingHost (q->convertTo0to1 ((float) m)); };
+    wahMode.setTooltip ("Touch: follows your picking. Auto: sweeps by itself. Fixed: stays where you put it.");
+    wahMode.setLookAndFeel (&pedals[1]->look);
+    for (auto* b : { &tapeButton, &stereoButton }) { b->setClickingTogglesState (true); b->setLookAndFeel (&pedals[6]->look); }
+    tapeLink = std::make_unique<APVTS::ButtonAttachment> (proc.params, "dly_tape", tapeButton);
+    stereoLink = std::make_unique<APVTS::ButtonAttachment> (proc.params, "dly_ping", stereoButton);
+    for (auto* b : { &wahMode, &tapeButton, &stereoButton }) addAndMakeVisible (b);
+
+    // Master
+    const char* mids[] = { "mst_comp", "mst_low", "mst_mid", "mst_high", "mst_loud" };
+    const char* mnames[] = { "COMP", "LOW", "MID", "HIGH", "LOUDNESS" };
+    for (size_t i = 0; i < 5; ++i)
+    {
+        auto& k = masterKnobs[i]; k.name = mnames[i]; k.setTitle (String ("Master ") + mnames[i]);
+        k.link = std::make_unique<APVTS::SliderAttachment> (proc.params, mids[i], k);
+        k.setDoubleClickReturnValue (true, 0); k.setPopupDisplayEnabled (true, false, this); k.setNumDecimalPlacesToDisplay (1);
+        if (i > 0) k.setTextValueSuffix (" dB");
+        addChildComponent (k);
+    }
+    for (auto* b : { &masterButton, &cloneButton }) { b->setClickingTogglesState (true); addAndMakeVisible (b); }
+    masterButton.onClick = [this] { show (masterButton.getToggleState() ? View::master : View::amp); };
+    cloneButton.onClick = [this] { show (cloneButton.getToggleState() ? View::clone : View::amp); };
+    clonePanel.say = [this] (const String& t, bool error) { showResult (t); messageIsError = error; };
+    addChildComponent (clonePanel);
+
     // Presets
     presets.onChange = [this] { if (presets.getSelectedId() > 0) choosePreset (presets.getSelectedId()); };
     prevPreset.onClick = [this] { nudgePreset (-1); };
@@ -183,7 +210,7 @@ AmpPanel::AmpPanel (AmpProcessor& p) : proc (p)
     refreshPresets();
 
     tune.setClickingTogglesState (true);
-    tune.onClick = [this] { showTuner (tune.getToggleState()); };
+    tune.onClick = [this] { show (tune.getToggleState() ? View::tuner : View::amp); };
     down.onClick = [this] { stepTranspose (-1); };
     up.onClick = [this] { stepTranspose (1); };
     reset.onClick = [this] { stepTranspose (0); };
@@ -208,6 +235,7 @@ AmpPanel::~AmpPanel()
         d->button.setLookAndFeel (nullptr);
         for (auto& k : d->knobs) k->setLookAndFeel (nullptr);
     }
+    for (auto* b : { &wahMode, &tapeButton, &stereoButton }) b->setLookAndFeel (nullptr);
     setLookAndFeel (nullptr);
 }
 
@@ -267,10 +295,20 @@ void AmpPanel::savePreset (bool confirm)
 
 void AmpPanel::showNotice (const String& t) { showResult (t); messageIsError = false; }
 
-void AmpPanel::showTuner (bool on)
+// Byter vad som visas i mitten av fönstret
+void AmpPanel::show (View v)
 {
-    proc.tunerOn = on;
-    for (auto& k : knobs) k.setVisible (! on);
+    if (view == View::clone && v != View::clone) proc.clone.startDeck (CloneSession::Deck::none);
+    view = v;
+    proc.tunerOn = v == View::tuner;
+    tune.setToggleState (v == View::tuner, dontSendNotification);
+    masterButton.setToggleState (v == View::master, dontSendNotification);
+    cloneButton.setToggleState (v == View::clone, dontSendNotification);
+    for (auto& k : knobs) k.setVisible (v == View::amp);
+    for (auto& k : masterKnobs) k.setVisible (v == View::master);
+    for (auto& d : pedals) { d->button.setVisible (v != View::clone); for (auto& k : d->knobs) k->setVisible (v != View::clone); }
+    for (auto* b : { &wahMode, &tapeButton, &stereoButton }) b->setVisible (v != View::clone);
+    clonePanel.setVisible (v == View::clone);
     updateMode();
 }
 
@@ -315,7 +353,7 @@ void AmpPanel::updateMode()
     cab.setVisible (m != 0);
     source.setVisible (m != 0);
     loadNam.setVisible (m != 0);
-    knobs[7].setVisible (m != 0 && ! proc.tunerOn);     // gaten är för dist, inte akustiskt
+    knobs[7].setVisible (m != 0 && view == View::amp);     // gaten är för dist, inte akustiskt
     knobs[1].name = m == 0 ? "LEVEL" : "GAIN";
     repaint();
 }
@@ -323,6 +361,11 @@ void AmpPanel::updateMode()
 void AmpPanel::timerCallback()
 {
     if (mode() != shownMode) updateMode();
+    clonePanel.inputLevel = inLevel;
+    clonePanel.tick();
+    const int wm = (int) *proc.params.getRawParameterValue ("wah_mode");
+    const char* wahNames[] = { "TOUCH", "AUTO", "FIXED" }; const char* wahKnob[] = { "SENS", "SPEED", "POSITION" };
+    wahMode.setButtonText (wahNames[wm]); pedals[1]->knobs[0]->name = wahKnob[wm];
     if (const auto name = proc.presetName() + (proc.presetChanged() ? " *" : ""); name != shownPreset)
     {
         shownPreset = name;
@@ -365,11 +408,12 @@ void AmpPanel::showResult (const String& error)
 }
 
 bool AmpPanel::isInterestedInFileDrag (const StringArray& f)
-{ return f.size() == 1 && File (f[0]).hasFileExtension ("wav;aif;aiff;flac;nam"); }
+{ return f.size() == 1 && File (f[0]).hasFileExtension ("wav;aif;aiff;flac;nam;mp3;m4a;ogg"); }
 
-void AmpPanel::filesDropped (const StringArray& files, int, int)
+void AmpPanel::filesDropped (const StringArray& files, int, int y)
 {
     const File f (files[0]);
+    if (view == View::clone && ! f.hasFileExtension ("nam")) { clonePanel.drop (f, y - clonePanel.getY()); return; }
     showResult (f.hasFileExtension ("nam") ? proc.loadNam (f) : mode() == 0 ? proc.loadAcousticIR (f) : proc.loadCabIR (f));
 }
 
@@ -391,20 +435,25 @@ void AmpPanel::paint (Graphics& g)
     // Frontpanelen
     const Rectangle<float> front (28, 112, W - 56, 184);
     g.setGradientFill (ColourGradient (plate, 0, front.getY(), plate.darker (0.12f), 0, front.getBottom(), false));
-    g.fillRoundedRectangle (front, 10);
-    g.setColour (look.accent);
-    g.fillRect (front.withHeight (5).reduced (12, 0));
+    if (view != View::clone)
+    {
+        g.fillRoundedRectangle (front, 10);
+        g.setColour (look.accent);
+        g.fillRect (front.withHeight (5).reduced (12, 0));
+    }
 
     g.setFont (font (14.5f, true));
     g.setColour (plateText);
-    if (proc.tunerOn) drawTuner (g, front);
-    else for (auto& k : knobs)
-        if (k.isVisible()) g.drawText (k.name, k.getBounds().withY (k.getBottom() + 2).withHeight (20).expanded (14, 0), Justification::centred);
+    if (view == View::tuner) drawTuner (g, front);
+    auto names = [&] (auto& list) { for (auto& k : list) if (k.isVisible()) g.drawText (k.name, k.getBounds().withY (k.getBottom() + 2).withHeight (20).expanded (14, 0), Justification::centred); };
+    names (knobs); names (masterKnobs);
+    if (view == View::master)
+    { g.setFont (font (13)); g.drawText ("The final polish, after everything else. Zero means off.", 28, 266, W - 56, 20, Justification::centred); }
     auto under = [] (const Component& c) { return Rectangle<float> ((float) c.getX(), (float) c.getBottom() + 25, (float) c.getWidth(), 8); };
-    if (! proc.tunerOn) { meter (g, under (knobs[0]), inLevel); meter (g, under (knobs[6]), outLevel); }
+    if (view == View::amp) { meter (g, under (knobs[0]), inLevel); meter (g, under (knobs[6]), outLevel); }
 
     // Pedalbrädan
-    for (auto& d : pedals)
+    if (view != View::clone) for (auto& d : pedals)
     {
         const bool on = d->button.getToggleState();
         const auto r = d->area.toFloat();
@@ -412,9 +461,9 @@ void AmpPanel::paint (Graphics& g)
         g.fillRoundedRectangle (r, 8);
         g.setColour (on ? d->colour : Colour (0xff4a4138));
         g.drawRoundedRectangle (r.reduced (0.75f), 8, 1.5f);
-        g.setColour (on ? plate : dim); g.setFont (font (11.5f, true));
+        g.setColour (on ? plate : dim); g.setFont (font (10.5f, true));
         for (auto& k : d->knobs)
-            g.drawText (k->name, k->getBounds().withY (k->getBottom()).withHeight (14).expanded (8, 0), Justification::centred);
+            g.drawText (k->name, k->getBounds().withY (k->getBottom()).withHeight (14).expanded (6, 0), Justification::centred);
     }
 
     // Nedre raden
@@ -467,20 +516,25 @@ void AmpPanel::resized()
     for (int i = 0; i < (int) pedals.size(); ++i)
     {
         auto& d = *pedals[(size_t) i];
-        d.area = { 28 + i * 124, 308, 120, 178 };
-        d.button.setBounds (d.area.getX() + 10, d.area.getBottom() - 34, 100, 26);
-        const int n = (int) d.knobs.size(), s = 48;
+        d.area = { 28 + i * 109, 308, 101, 178 };
+        d.button.setBounds (d.area.getX() + 7, d.area.getBottom() - 33, 87, 26);
+        const int n = (int) d.knobs.size(), s = 44;
         for (int k = 0; k < n; ++k)
         {
             const bool lower = k == 2, one = n == 1;
             const int size = one ? 72 : s;
-            const int cx = d.area.getX() + (lower || one ? 60 : k == 0 ? 32 : 88);
-            const int y = n < 3 ? d.area.getY() + (one ? 24 : 36) : d.area.getY() + (lower ? 74 : 8);
+            const int cx = d.area.getX() + (one ? 50 : lower ? (i == 6 ? 26 : 50) : k == 0 ? 26 : 75);
+            const int y = n < 3 ? d.area.getY() + (one ? 28 : i == 1 ? 16 : 40) : d.area.getY() + (lower ? 74 : 8);
             d.knobs[(size_t) k]->setBounds (cx - size / 2, y, size, size);
         }
     }
     down.setBounds (676, 520, 36, 32); up.setBounds (776, 520, 36, 32); reset.setBounds (820, 520, 72, 32);
-    for (int i = 0; i < 4; ++i) modeButtons[(size_t) i].setBounds (28 + i * 218, 62, 210, 40);
+    for (int i = 0; i < 4; ++i) modeButtons[(size_t) i].setBounds (28 + i * 152, 62, 146, 40);
+    masterButton.setBounds (660, 62, 112, 40); cloneButton.setBounds (780, 62, 112, 40);
+    for (int i = 0; i < 5; ++i) masterKnobs[(size_t) i].setBounds (118 + i * 146, 132, 100, 100);
+    { const auto w = pedals[1]->area; wahMode.setBounds (w.getX() + 14, w.getY() + 96, 73, 24); }
+    { const auto d = pedals[6]->area; tapeButton.setBounds (d.getX() + 50, d.getY() + 78, 46, 24); stereoButton.setBounds (d.getX() + 50, d.getY() + 106, 46, 24); }
+    clonePanel.setBounds (28, 112, W - 56, 374);
     knobs[0].setBounds (42, 146, 84, 84);
     knobs[7].setBounds (134, 146, 84, 84);
     knobs[6].setBounds (W - 42 - 84, 146, 84, 84);
@@ -490,4 +544,124 @@ void AmpPanel::resized()
     source.setBounds (412, 520, 126, 32);
     loadNam.setBounds (544, 520, 112, 32);
     loadIR.setBounds (312, 520, 84, 32);
+}
+
+// ---------------------------------------------------------------- kloning
+ClonePanel::ClonePanel (AmpProcessor& p) : proc (p), c (p.clone)
+{
+    using D = CloneSession::Deck;
+    loadRef.onClick = [this] { pick (true); };
+    loadTake.onClick = [this] { pick (false); };
+    playRef.onClick = [this] { toggle (D::reference); };
+    playTake.onClick = [this] { toggle (D::take); };
+    hearRef.onClick = [this] { toggle (D::reference); };
+    hearClone.onClick = [this] { toggle (D::result); };
+    record.onClick = [this] { if (c.isRecording()) c.stopRecording(); else { c.versions.clear(); c.startRecording (along.getToggleState()); } };
+    go.onClick = [this] { if (c.isRunning()) c.cancel(); else { c.versions.clear(); proc.startClone(); } };
+    along.setToggleState (true, dontSendNotification);
+    along.setColour (ToggleButton::textColourId, plate); along.setColour (ToggleButton::tickColourId, accents[2]); along.setColour (ToggleButton::tickDisabledColourId, dim);
+    for (int i = 0; i < 3; ++i)
+    {
+        auto& v = version[(size_t) i];
+        v.setClickingTogglesState (true); v.setRadioGroupId (77);
+        v.onClick = [this, i] { if (! version[(size_t) i].getToggleState()) return; c.startDeck (CloneSession::Deck::none); if (auto e = proc.useVersion (i); e.isNotEmpty()) say (e, true); };
+        addChildComponent (v);
+    }
+    for (Component* b : std::initializer_list<Component*> { &loadRef, &playRef, &record, &loadTake, &playTake, &go, &hearRef, &hearClone, &along }) addAndMakeVisible (b);
+    if (! c.versions.empty()) version[(size_t) c.chosen].setToggleState (true, dontSendNotification);
+    tick();
+}
+
+void ClonePanel::toggle (CloneSession::Deck d) { c.startDeck (c.nowPlaying() == d ? CloneSession::Deck::none : d); }
+
+void ClonePanel::pick (bool reference)
+{
+    chooser = std::make_unique<FileChooser> (reference ? "Choose a clip with the sound you want" : "Choose your dry take", File::getSpecialLocation (File::userMusicDirectory), CloneSession::formats());
+    chooser->launchAsync (FileBrowserComponent::openMode | FileBrowserComponent::canSelectFiles,
+        [safe = Component::SafePointer<ClonePanel> (this), reference] (const FileChooser& f) { if (safe != nullptr && f.getResult() != File()) safe->load (f.getResult(), reference); });
+}
+
+void ClonePanel::load (const File& f, bool reference)
+{
+    if (c.isRunning()) return;
+    c.versions.clear();
+    const auto e = reference ? c.loadReference (f) : c.loadTake (f);
+    say (e, true);
+}
+
+void ClonePanel::drop (const File& f, int y) { load (f, y < 96); }
+
+void ClonePanel::tick()
+{
+    using D = CloneSession::Deck;
+    if (c.takeWaiting()) c.stopRecording();          // bandet tog slut
+    if (c.takeFinished())
+    {
+        if (c.versions.empty()) { if (c.error != "Cancelled") say (c.error, true); }
+        else { version[0].setToggleState (true, dontSendNotification); const auto e = proc.useVersion (0); say (e.isEmpty() ? "Done! Play your guitar, compare the versions, and press Save to keep one." : e, e.isNotEmpty()); }
+    }
+    const bool busy = c.isRunning(), rec = c.isRecording(), done = ! c.versions.empty() && ! busy;
+    const auto now = c.nowPlaying();
+    playRef.setButtonText (now == D::reference && ! rec ? "Stop" : "Play");
+    playTake.setButtonText (now == D::take ? "Stop" : "Play");
+    hearRef.setButtonText (now == D::reference ? "Stop" : "Hear original");
+    hearClone.setButtonText (now == D::result ? "Stop" : "Hear clone");
+    record.setButtonText (rec ? "Stop" : "Record");
+    record.setToggleState (rec, dontSendNotification);
+    go.setButtonText (busy ? "Cancel" : "Clone it");
+    loadRef.setEnabled (! busy && ! rec); loadTake.setEnabled (! busy && ! rec);
+    record.setEnabled (! busy); along.setVisible (! c.reference.empty());
+    playRef.setEnabled (! c.reference.empty() && ! rec && ! busy); playTake.setEnabled (! c.take.empty() && ! rec && ! busy);
+    go.setEnabled (busy || (! c.reference.empty() && ! c.take.empty() && ! rec));
+    go.setToggleState (go.isEnabled() && ! busy && ! done, dontSendNotification);
+    for (Component* b : std::initializer_list<Component*> { &loadRef, &playRef, &record, &loadTake, &playTake, &go }) b->setAlpha (b->isEnabled() ? 1.0f : 0.4f);
+    hearRef.setVisible (done); hearClone.setVisible (done);
+    for (int i = 0; i < 3; ++i)
+    {
+        auto& v = version[(size_t) i]; v.setVisible (done && i < (int) c.versions.size());
+        if (v.isVisible())
+        {
+            const auto& s = c.versions[(size_t) i].setting;
+            v.setButtonText (String (i + 1) + ": " + s.name().substring (0, 14) + ", gain " + String (s.gain, 1));
+        }
+    }
+    if (isVisible()) repaint();
+}
+
+void ClonePanel::paint (Graphics& g)
+{
+    auto step = [&] (int n, int y, int h, const String& title, const String& text)
+    {
+        g.setColour (box); g.fillRoundedRectangle (0, (float) y, (float) getWidth(), (float) h, 10);
+        g.setColour (accents[2]); g.fillEllipse (18, (float) y + 18, 34, 34);
+        g.setColour (ink); g.setFont (font (18, true)); g.drawText (String (n), 18, y + 18, 34, 34, Justification::centred);
+        g.setColour (plate); g.setFont (font (17, true)); g.drawText (title, 68, y + 12, 330, 24, Justification::centredLeft);
+        g.setColour (dim); g.setFont (font (13.5f)); g.drawFittedText (text, 68, y + 36, 350, 36, Justification::topLeft, 2, 0.9f);
+    };
+    step (1, 0, 88, "The sound you want", c.referenceName.isNotEmpty() ? c.referenceName : "A few seconds of guitar only. No drums, bass or vocals.");
+    const auto seconds = [] (double s) { return String (s, 1) + " s"; };
+    step (2, 96, 116, "You, playing the same thing", c.isRecording() ? "Recording " + seconds (c.recordedSeconds())
+          : c.takeName.isNotEmpty() ? c.takeName + ", " + seconds ((double) c.take.size() / Cloner::rate) : "Play the same riff. It's recorded dry, whatever amp you hear.");
+    step (3, 220, 154, "Clone", c.isRunning() ? c.status() : c.versions.empty() ? "Tries every amp here, and the NAM files in your Amps folder." : "Same tone, different amps. Trust your ears.");
+    if (c.isRecording())
+    {
+        const float db = Decibels::gainToDecibels (inputLevel, -60.0f);
+        g.setColour (ink); g.fillRoundedRectangle (68, 186, 330, 8, 3);
+        g.setColour (db > -1 ? accents[3] : db > -8 ? accents[2] : accents[1]); g.fillRoundedRectangle (68, 186, 330 * jlimit (0.0f, 1.0f, (db + 60) / 60), 8, 3);
+    }
+    if (c.isRunning())
+    {
+        g.setColour (ink); g.fillRoundedRectangle (68, 312, (float) getWidth() - 88, 12, 5);
+        g.setColour (accents[2]); g.fillRoundedRectangle (68, 312, ((float) getWidth() - 88) * jlimit (0.02f, 1.0f, c.progress()), 12, 5);
+    }
+}
+
+void ClonePanel::resized()
+{
+    loadRef.setBounds (430, 26, 150, 36); playRef.setBounds (588, 26, 80, 36);
+    record.setBounds (430, 116, 110, 36); loadTake.setBounds (548, 116, 120, 36); playTake.setBounds (676, 116, 80, 36);
+    along.setBounds (426, 160, 260, 30);
+    go.setBounds (430, 238, 150, 40);
+    hearRef.setBounds (588, 240, 126, 36); hearClone.setBounds (722, 240, 122, 36);
+    for (int i = 0; i < 3; ++i) version[(size_t) i].setBounds (68 + i * 260, 304, 252, 44);
 }

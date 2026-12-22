@@ -1,6 +1,6 @@
 # Receptet som talar om hur programmet byggs, samma recept på Mac, Windows och Linux.
 cmake_minimum_required(VERSION 3.24)
-project(FantasticAmpSim VERSION 0.3.0 LANGUAGES C CXX)
+project(FantasticAmpSim VERSION 0.4.0 LANGUAGES C CXX)
 if(APPLE)
   enable_language(OBJC OBJCXX)
 endif()
@@ -55,7 +55,7 @@ target_sources(FantasticAmpSim PRIVATE
   Source/PluginProcessor.cpp Source/PluginEditor.cpp Source/NamAmp.cpp)
 
 target_compile_definitions(FantasticAmpSim PUBLIC
-  JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0
+  JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_USE_MP3AUDIOFORMAT=1 JUCE_VST3_CAN_REPLACE_VST2=0
   JUCE_DISPLAY_SPLASH_SCREEN=0
   JUCE_ASIO=1                       # snabb ljuddrivrutin på Windows (Focusrite ASIO)
   JUCE_MODAL_LOOPS_PERMITTED=0)
@@ -73,10 +73,14 @@ option(BUILD_AMP_TESTS "Bygg ljudtestet" OFF)
 if(BUILD_AMP_TESTS)
   juce_add_console_app(AmpTest PRODUCT_NAME AmpTest)
   target_sources(AmpTest PRIVATE Tests/AmpTest.cpp Source/PluginProcessor.cpp Source/PluginEditor.cpp Source/NamAmp.cpp)
-  target_compile_definitions(AmpTest PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
+  target_compile_definitions(AmpTest PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_USE_MP3AUDIOFORMAT=1
     AMP_TEST=1 JucePlugin_VersionString="test")
   if(MSVC)
     target_compile_options(AmpTest PRIVATE /bigobj /utf-8)
   endif()
   target_link_libraries(AmpTest PRIVATE namamp juce::juce_audio_utils juce::juce_dsp juce::juce_recommended_config_flags)
+  juce_add_console_app(CloneLab PRODUCT_NAME CloneLab)
+  target_sources(CloneLab PRIVATE Tests/CloneLab.cpp Source/NamAmp.cpp)
+  target_compile_definitions(CloneLab PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_USE_MP3AUDIOFORMAT=1)
+  target_link_libraries(CloneLab PRIVATE namamp juce::juce_audio_formats juce::juce_dsp juce::juce_recommended_config_flags)
 endif()

@@ -14,6 +14,30 @@ public:
     juce::Font getComboBoxFont (juce::ComboBox&) override { return juce::Font (juce::FontOptions (15.0f)); }
 };
 
+// Kloningen: tre steg, uppifrån och ner.
+class ClonePanel : public juce::Component
+{
+public:
+    explicit ClonePanel (AmpProcessor&);
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    void tick();                                    // uppdateras av fönstrets klocka
+    void drop (const juce::File&, int y);
+    float inputLevel = 0;
+    std::function<void (const juce::String&, bool)> say;    // meddelande, är det ett fel?
+private:
+    void pick (bool reference);
+    void load (const juce::File&, bool reference);
+    void toggle (CloneSession::Deck);
+    AmpProcessor& proc;
+    CloneSession& c;
+    juce::TextButton loadRef { "Load song clip..." }, playRef { "Play" }, record { "Record" }, loadTake { "Load take..." }, playTake { "Play" },
+                     go { "Clone it" }, hearRef { "Hear original" }, hearClone { "Hear clone" };
+    juce::ToggleButton along { "Play the clip while I record" };
+    std::array<juce::TextButton, 3> version;
+    std::unique_ptr<juce::FileChooser> chooser;
+};
+
 // Själva panelen. Ritas alltid i 920x650 och skalas sedan till fönstret.
 class AmpPanel : public juce::Component, public juce::FileDragAndDropTarget, private juce::Timer
 {
@@ -36,9 +60,11 @@ private:
     };
     void timerCallback() override;
     void updateMode();
-    void showTuner (bool);
     void drawTuner (juce::Graphics&, juce::Rectangle<float>);
     void stepTranspose (int);
+    enum class View { amp, tuner, master, clone };
+    void show (View);
+    View view = View::amp;
     void refreshPresets();
     void choosePreset (int id);
     void nudgePreset (int);
@@ -65,6 +91,11 @@ private:
         std::vector<std::unique_ptr<Knob>> knobs;
     };
     std::vector<std::unique_ptr<Pedal>> pedals;
+    juce::TextButton wahMode, tapeButton { "TAPE" }, stereoButton { "STEREO" };
+    std::unique_ptr<APVTS::ButtonAttachment> tapeLink, stereoLink;
+    std::array<Knob, 5> masterKnobs;
+    juce::TextButton masterButton { "MASTER" }, cloneButton { "CLONE" };
+    ClonePanel clonePanel;
     juce::ComboBox presets;
     juce::TextEditor presetName;
     juce::TextButton prevPreset { "<" }, nextPreset { ">" }, save { "Save" };

@@ -8,6 +8,8 @@ Made by Lindberg Digital.
 | `Source/AmpEngine.h` | Ljudet: dist, EQ, kabinett |
 | `Source/InputTools.h` | Noise gate, transponering, stämapparat |
 | `Source/Pedals.h` | Alla pedaler |
+| `Source/Cloner.h` | Kloningen: hittar amp, gain, rum och IR |
+| `Source/CloneSession.h` | Inspelning och uppspelning i Clone-vyn |
 | `Source/Presets.h` | Färdiga startljud |
 | `Source/NamAmp.*` | Spelar upp `.nam`-filer |
 | `Source/PluginProcessor.*` | Kopplar rattarna till ljudet, laddar filer |
@@ -18,8 +20,8 @@ Made by Lindberg Digital.
 1. [x] Ampar, rattar, IR och NAM
 2. [x] Noise gate, stämapparat, transponering
    [x] Pedaler och presets
-3. [ ] Kloning
-4. [ ] Post-processor (kompressor, limiter, EQ)
+3. [x] Kloning
+4. [x] Post-processor (kompressor, limiter, EQ)
 5. [ ] Slutlig design
 
 ## Licens

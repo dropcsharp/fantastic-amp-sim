@@ -7,7 +7,7 @@
 // ============================================================================
 //  PEDALERNA
 //  Före ampen: kompressor -> auto-wah -> overdrive -> boost
-//  Efter kabinettet: chorus -> delay -> reverb (i stereo)
+//  Efter kabinettet: doubler -> chorus -> delay -> reverb (i stereo)
 //  Alla rattar går 0-10, utom delay-tid (ms) och boost (dB).
 // ============================================================================
 struct PedalSettings
@@ -15,6 +15,9 @@ struct PedalSettings
     bool comp = false, wah = false, drive = false, boost = false, chorus = false, delay = false, reverb = false;
     float compAmount = 5, compLevel = 5, wahSens = 5, wahPeak = 5, driveGain = 4, driveTone = 5, driveLevel = 5, boostDb = 6;
     float chorusRate = 3, chorusDepth = 5, chorusMix = 5, delayMs = 380, delayRepeats = 4, delayMix = 3, reverbSize = 5, reverbTone = 5, reverbMix = 3;
+    int wahMode = 0;                 // 0 = känner av anslaget, 1 = svänger själv (Auto), 2 = fast läge
+    bool delayTape = false, delayPing = false, doubler = false;
+    float doubleSpread = 7, doubleLoose = 4;
 };
 
 // Tonar in och ut en pedal, så att det inte knäpper när man trampar på den.
@@ -61,12 +64,15 @@ public:
         {
             // Filtret öppnar sig när du slår hårdare.
             const float sens = juce::Decibels::decibelsToGain (p.wahSens * 3.2f), k = 1 / (1.5f + p.wahPeak * 0.6f);
-            const float at = coef (0.006f), rel = coef (0.13f);
+            const float at = coef (0.006f), rel = coef (0.13f), glide = p.wahMode == 2 ? coef (0.03f) : coef (0.002f);
             for (int i = 0; i < n; ++i)
             {
                 const float a = std::abs (x[i]);
                 wahEnv += (a > wahEnv ? at : rel) * (a - wahEnv);
-                const float open = 1 - std::exp (-wahEnv * sens);
+                wahPhase += 0.25f * std::pow (24.0f, p.wahSens / 10) / (float) sr; if (wahPhase >= 1) wahPhase -= 1;
+                const float want = p.wahMode == 0 ? 1 - std::exp (-wahEnv * sens) : p.wahMode == 1 ? 0.5f - 0.5f * std::cos (2 * pi * wahPhase) : p.wahSens / 10;
+                wahOpen += glide * (want - wahOpen);
+                const float open = wahOpen;
                 const float g = std::tan (pi * (320 * std::pow (7.5f, open)) / (float) sr);
                 const float a1 = 1 / (1 + g * (g + k)), v3 = x[i] - ic2, v1 = a1 * (ic1 + g * v3), v2 = ic2 + g * v1;
                 ic1 = 2 * v1 - ic1; ic2 = 2 * v2 - ic2;
@@ -107,7 +113,54 @@ private:
     juce::dsp::Oversampling<float> os { 1, 2, juce::dsp::Oversampling<float>::filterHalfBandPolyphaseIIR, true };
     std::vector<float> dry;
     Switch swComp, swWah, swDrive, swBoost;
-    float env = 0, wahEnv = 0, ic1 = 0, ic2 = 0, hp = 0, lp = 0, boost = 1;
+    float env = 0, wahEnv = 0, ic1 = 0, ic2 = 0, hp = 0, lp = 0, boost = 1, wahPhase = 0, wahOpen = 0;
+};
+
+// ============================================================================
+//  MASTER: sista putsen, som i en färdig mix. EQ -> kompressor -> limiter
+// ============================================================================
+struct MasterSettings { float comp = 0, low = 0, mid = 0, high = 0, loud = 0; };   // 0 på allt = av
+
+class Master
+{
+public:
+    void prepare (double sampleRate) { sr = sampleRate; env = 0; lim = 1; for (auto& c : f) for (auto& x : c) x = {}; last = {}; last.low = 99; makeup = 1; comp = 0; }
+    void process (float* L, float* R, int n, const MasterSettings& s)
+    {
+        if (s.low != last.low || s.mid != last.mid || s.high != last.high)
+        {
+            last = s;
+            using C = juce::dsp::IIR::ArrayCoefficients<float>;
+            auto g = [] (float d) { return juce::Decibels::decibelsToGain (d); };
+            q[0] = C::makeLowShelf (sr, 140, 0.7f, g (s.low)); q[1] = C::makePeakFilter (sr, 750, 0.6f, g (s.mid)); q[2] = C::makeHighShelf (sr, 4000, 0.7f, g (s.high));
+        }
+        const float at = 1 - std::exp (-1 / (float) (sr * 0.006)), rel = 1 - std::exp (-1 / (float) (sr * 0.11)), sm = 1 - std::exp (-1 / (float) (sr * 0.03));
+        const float lr = 1 - std::exp (-1 / (float) (sr * 0.06)), loud = juce::Decibels::decibelsToGain (s.loud);
+        for (int i = 0; i < n; ++i)
+        {
+            float x[2] = { L[i], R[i] };
+            for (size_t c = 0; c < 2; ++c) for (size_t k = 0; k < 3; ++k)
+            {
+                auto& z = f[c][k]; const auto& b = q[k]; const float inv = 1 / b[3];
+                const float y = b[0] * inv * x[c] + z[0]; z[0] = b[1] * inv * x[c] - b[4] * inv * y + z[1]; z[1] = b[2] * inv * x[c] - b[5] * inv * y; x[c] = y;
+            }
+            comp += sm * (s.comp - comp);
+            const float e = juce::jmax (x[0] * x[0], x[1] * x[1]);
+            env += (e > env ? at : rel) * (e - env);
+            const float over = juce::jmax (0.0f, 4.343f * std::log (env + 1e-12f) + 14 + comp * 3.2f);
+            const float slope = 1 - 1 / (1 + comp * 0.9f);
+            makeup += sm * ((comp * 3.2f + 2) * slope * 0.8f - makeup);
+            const float g = std::exp (0.115129f * (makeup * juce::jmin (1.0f, comp) - over * slope)) * loud;
+            x[0] *= g; x[1] *= g;
+            const float p = juce::jmax (std::abs (x[0]), std::abs (x[1])), want = p > 0.79f ? 0.79f / p : 1.0f;
+            lim = want < lim ? want : lim + lr * (want - lim);
+            L[i] = x[0] * lim; R[i] = x[1] * lim;
+        }
+        if (! std::isfinite (env + L[n - 1] + R[n - 1])) { prepare (sr); juce::FloatVectorOperations::clear (L, n); juce::FloatVectorOperations::clear (R, n); }
+    }
+private:
+    double sr = 48000; float env = 0, lim = 1, makeup = 0, comp = 0; MasterSettings last;
+    std::array<std::array<float, 6>, 3> q {}; std::array<std::array<std::array<float, 2>, 3>, 2> f {};
 };
 
 class PostPedals
@@ -116,7 +169,8 @@ public:
     void prepare (double sampleRate)
     {
         sr = sampleRate;
-        for (auto* s : { &swChorus, &swDelay, &swReverb }) s->prepare (sr);
+        for (auto* s : { &swDouble, &swChorus, &swDelay, &swReverb }) s->prepare (sr);
+        dbl.make ((int) (sr * 0.08)); dblTime = dblAim = dblNow = 0; dblCount = 0; tapeAmt = pingAmt = 0; wow = flutter = 0; hum = {};
         for (auto& l : cho) l.make ((int) (sr * 0.05));
         for (auto& l : dly) l.make ((int) (sr * 1.3));
         static const float ms[] = { 29.7f, 34.3f, 39.1f, 44.9f, 50.3f, 56.9f, 62.3f, 69.7f }, dms[] = { 4.7f, 7.3f, 11.9f, 16.1f };
@@ -130,7 +184,8 @@ public:
         const float pi2 = juce::MathConstants<float>::twoPi, a = 1 - std::exp (-1 / (float) (sr * 0.02));
         const float wantTime = p.delayMs * (float) sr / 1000;
         if (time < 0) time = wantTime;
-        const float ta = 1 - std::exp (-1 / (float) (sr * 0.12)), dl = 1 - std::exp (-pi2 * 3800 / (float) sr);
+        const float ta = 1 - std::exp (-1 / (float) (sr * 0.12)), dl = 1 - std::exp (-pi2 * 2600 / (float) sr), dd = 1 - std::exp (-pi2 * 9000 / (float) sr);
+        const float hl = 1 - std::exp (-pi2 * 140 / (float) sr), da2 = 1 - std::exp (-1 / (float) (sr * 0.12));
         const float rate = 0.12f * std::pow (22.0f, p.chorusRate / 10) / (float) sr;
         const float depth = (0.0004f + p.chorusDepth * 0.00038f) * (float) sr, repeats = p.delayRepeats * 0.088f;
         const float rt = 0.5f * std::pow (12.0f, p.reverbSize / 10);       // efterklang i sekunder
@@ -141,6 +196,15 @@ public:
 
         for (int i = 0; i < n; ++i)
         {
+            // Doubler: låter som en andra gitarrist. Höger sida får en kopia som aldrig ligger
+            // exakt i takt eller ton, precis som när man spelar in samma riff två gånger.
+            const float du = swDouble.next (p.doubler);
+            dbl.push (0.5f * (L[i] + R[i]));
+            if (--dblCount <= 0) { dblCount = (int) (sr * (0.12 + 0.25 * rnd.nextFloat())); dblAim = rnd.nextFloat() * 2 - 1; }
+            dblNow += da2 * (dblAim - dblNow);
+            dblTime += da2 * ((0.009f + 0.0014f * p.doubleSpread) * (float) sr + dblNow * p.doubleLoose * 0.0005f * (float) sr - dblTime);
+            if (du > 0) { const float w = du * juce::jmin (1.0f, 0.4f + p.doubleSpread * 0.075f); R[i] += w * (dbl.read (dblTime) * 1.02f - R[i]); }
+
             // Chorus: två kopior som svajar lite i tonhöjd, en i varje öra
             const float c = swChorus.next (p.chorus);
             chorusMix += a * (p.chorusMix * 0.08f - chorusMix); chorusDepth += a * (depth - chorusDepth);
@@ -156,10 +220,24 @@ public:
             // Delay: ekon som blir mörkare för varje studs. Klingar ut när pedalen stängs av.
             const float d = swDelay.next (p.delay);
             delayMix += a * (p.delayMix * 0.08f - delayMix); time += ta * (wantTime - time);
-            const float eL = dly[0].read (time), eR = dly[1].read (time);
-            tone[0] += dl * (eL - tone[0]); tone[1] += dl * (eR - tone[1]);
-            dly[0].push (L[i] * d + tone[0] * repeats); dly[1].push (R[i] * d + tone[1] * repeats);
-            L[i] += eL * delayMix; R[i] += eR * delayMix;
+            // Tape: bandet svajar, mättas och blir mörkt. Digital: exakta, klara kopior.
+            tapeAmt += a * ((p.delayTape ? 1.0f : 0.0f) - tapeAmt); pingAmt += a * ((p.delayPing ? 1.0f : 0.0f) - pingAmt);
+            wow += 0.7f / (float) sr; if (wow >= 1) wow -= 1;
+            flutter += 6.1f / (float) sr; if (flutter >= 1) flutter -= 1;
+            const float t = time + tapeAmt * (float) sr * (0.0009f * std::sin (pi2 * wow) + 0.00009f * std::sin (pi2 * flutter));
+            std::array<float, 2> echo;
+            for (size_t k = 0; k < 2; ++k)
+            {
+                const float z = dly[k].read (t), bright = dd + tapeAmt * (dl - dd);
+                tone[k] += bright * (z - tone[k]); hum[k] += hl * (tone[k] - hum[k]);
+                const float y = tone[k] - tapeAmt * hum[k], dirty = std::tanh (y * 2.2f) / 2.2f;
+                echo[k] = y + tapeAmt * (dirty - y);
+            }
+            // Stereo: ekona studsar vänster, höger, vänster ...
+            const float mid = 0.5f * (L[i] + R[i]);
+            dly[0].push ((L[i] + pingAmt * (mid - L[i])) * d + (echo[0] + pingAmt * (echo[1] - echo[0])) * repeats);
+            dly[1].push (R[i] * (1 - pingAmt) * d + (echo[1] + pingAmt * (echo[0] / juce::jmax (0.2f, repeats) - echo[1])) * repeats);
+            L[i] += echo[0] * delayMix; R[i] += echo[1] * delayMix;
 
             // Reverb: åtta ekolinjer som matar varandra och bildar ett rum
             const float r = swReverb.next (p.reverb);
@@ -199,7 +277,9 @@ private:
         }
     };
     double sr = 48000;
-    Switch swChorus, swDelay, swReverb;
+    Switch swDouble, swChorus, swDelay, swReverb;
+    Line dbl; juce::Random rnd { 7 }; int dblCount = 0; std::array<float, 2> hum {};
+    float dblTime = 0, dblAim = 0, dblNow = 0, tapeAmt = 0, pingAmt = 0, wow = 0, flutter = 0;
     std::array<Line, 2> cho, dly; std::array<Line, 8> rev; std::array<Line, 4> diff;
     std::array<float, 8> len {}, damp {}, low {}; std::array<int, 4> dlen {}; std::array<float, 2> tone {};
     float phase = 0, rphase = 0, time = -1, chorusMix = 0, chorusDepth = 0, delayMix = 0, reverbMix = 0;

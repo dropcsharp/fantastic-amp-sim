@@ -14,7 +14,10 @@ static const std::vector<PedalParam>& pedalParams()      // samma ordning som i 
         {"bst_on","Boost",0,1,0}, {"bst_db","Boost dB",0,20,6},
         {"cho_on","Chorus",0,1,0}, {"cho_rate","Chorus Rate",0,10,3}, {"cho_depth","Chorus Depth",0,10,5}, {"cho_mix","Chorus Mix",0,10,5},
         {"dly_on","Delay",0,1,0}, {"dly_time","Delay Time ms",40,1200,380}, {"dly_fb","Delay Repeats",0,10,4}, {"dly_mix","Delay Mix",0,10,3},
-        {"rev_on","Reverb",0,1,0}, {"rev_size","Reverb Size",0,10,5}, {"rev_tone","Reverb Tone",0,10,5}, {"rev_mix","Reverb Mix",0,10,3} };
+        {"rev_on","Reverb",0,1,0}, {"rev_size","Reverb Size",0,10,5}, {"rev_tone","Reverb Tone",0,10,5}, {"rev_mix","Reverb Mix",0,10,3},
+        {"wah_mode","Wah Mode",0,2,0}, {"dly_tape","Delay Tape",0,1,0}, {"dly_ping","Delay Stereo",0,1,0},
+        {"dbl_on","Doubler",0,1,0}, {"dbl_spread","Doubler Spread",0,10,7}, {"dbl_loose","Doubler Loose",0,10,4},
+        {"mst_comp","Master Comp",0,10,0}, {"mst_low","Master Low",-12,12,0}, {"mst_mid","Master Mid",-12,12,0}, {"mst_high","Master High",-12,12,0}, {"mst_loud","Master Loudness",0,12,0} };
     return p;
 }
 
@@ -36,7 +39,8 @@ static APVTS::ParameterLayout makeParams()
     l.add (std::make_unique<juce::AudioParameterInt> (id ("transpose"), "Transpose", -12, 12, 0));
     // Pedalerna: "_on" är fotknappen, resten är rattar.
     for (auto& d : pedalParams())
-        if (juce::String (d.id).endsWith ("_on")) l.add (std::make_unique<juce::AudioParameterBool> (id (d.id), d.name, false));
+        if (juce::String (d.id) == "wah_mode") l.add (std::make_unique<C> (id (d.id), d.name, juce::StringArray { "Touch", "Auto", "Fixed" }, 0));
+        else if (d.hi == 1) l.add (std::make_unique<juce::AudioParameterBool> (id (d.id), d.name, false));
         else
         {
             juce::NormalisableRange<float> r (d.lo, d.hi, d.hi > 100 ? 1.0f : 0.01f);
@@ -79,6 +83,8 @@ void AmpProcessor::prepareToPlay (double sampleRate, int maxBlock)
     mono.setSize (1, juce::jmax (16, maxBlock));
     right.setSize (1, juce::jmax (16, maxBlock));
     post.prepare (sampleRate);
+    master.prepare (sampleRate);
+    clone.prepare (sampleRate);
     outGain.reset (sampleRate, 0.03);
     engine.prepare (sampleRate, maxBlock);
     tuner.prepare (sampleRate);
@@ -116,12 +122,14 @@ void AmpProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::MidiBuffer
 
         inPeak = juce::jmax (inPeak.load(), mono.getMagnitude (0, 0, n));
         tuner.push (mono.getReadPointer (0), n);
+        clone.record (mono.getReadPointer (0), n);
         engine.process (mono.getWritePointer (0), n, s);
         // Från och med här är ljudet i stereo.
         right.copyFrom (0, 0, mono, 0, 0, n);
         auto *L = mono.getWritePointer (0), *R = right.getWritePointer (0);
         post.process (L, R, n, s.pedals);
-        const float target = tunerOn ? 0.0f : 1.0f, step = (target - mute) / (float) n;
+        master.process (L, R, n, masterSettings());
+        const float target = tunerOn || clone.replacesGuitar() ? 0.0f : 1.0f, step = (target - mute) / (float) n;
         for (int i = 0; i < n; ++i)
         {
             mute += step;
@@ -129,6 +137,8 @@ void AmpProcessor::processBlock (juce::AudioBuffer<float>& buf, juce::MidiBuffer
             L[i] = AmpEngine::safety (L[i] * g);
             R[i] = AmpEngine::safety (R[i] * g);
         }
+        clone.play (L, R, n);
+        for (int i = 0; i < n; ++i) { L[i] = AmpEngine::safety (L[i]); R[i] = AmpEngine::safety (R[i]); }
         mute = target;
         outPeak = juce::jmax (outPeak.load(), mono.getMagnitude (0, 0, n));
         if (buf.getNumChannels() == 1)      // monospår: blanda ihop båda sidorna
@@ -221,7 +231,57 @@ PedalSettings AmpProcessor::pedalSettings() const
     s.chorus = on(); s.chorusRate = v(); s.chorusDepth = v(); s.chorusMix = v();
     s.delay = on(); s.delayMs = v(); s.delayRepeats = v(); s.delayMix = v();
     s.reverb = on(); s.reverbSize = v(); s.reverbTone = v(); s.reverbMix = v();
+    s.wahMode = (int) v(); s.delayTape = on(); s.delayPing = on();
+    s.doubler = on(); s.doubleSpread = v(); s.doubleLoose = v();
     return s;
+}
+
+MasterSettings AmpProcessor::masterSettings() const
+{
+    MasterSettings m; size_t k = pedal.size() - 5;
+    m.comp = *pedal[k]; m.low = *pedal[k + 1]; m.mid = *pedal[k + 2]; m.high = *pedal[k + 3]; m.loud = *pedal[k + 4];
+    return m;
+}
+
+// ---------------------------------------------------------------- kloning
+void AmpProcessor::startClone()
+{
+    auto nams = userFolder ("Amps").findChildFiles (juce::File::findFiles, false, "*.nam");
+    if (engine.nam.isLoaded() && ! nams.contains (engine.nam.file())) nams.insert (0, engine.nam.file());
+    clone.start (*input, nams);
+}
+
+juce::String AmpProcessor::useVersion (int index)
+{
+    if (index < 0 || index >= (int) clone.versions.size()) return {};
+    clone.chosen = index;
+    const auto& v = clone.versions[(size_t) index];
+    const auto label = juce::File::createLegalFileName ("Clone " + clone.referenceName.substring (0, 40) + " " + juce::String (index + 1));
+    const auto file = userFolder ("IRs").getNonexistentChildFile (label, ".wav");
+    {
+        juce::WavAudioFormat wav;
+        auto stream = std::make_unique<juce::FileOutputStream> (file);
+        if (! stream->openedOk()) return "Couldn't save the IR.";
+        std::unique_ptr<juce::AudioFormatWriter> w (wav.createWriterFor (stream.get(), Cloner::rate, 1, 24, {}, 0));
+        if (w == nullptr) return "Couldn't save the IR.";
+        stream.release();
+        juce::AudioBuffer<float> ir (v.ir); ir.applyGain (0.9f / juce::jmax (1e-6f, ir.getMagnitude (0, ir.getNumSamples())));
+        w->writeFromAudioSampleBuffer (ir, 0, ir.getNumSamples());
+    }
+    // Städa bort förra lyssningens IR, om inget sparat preset kan peka på den.
+    if (lastCloneIR != juce::File() && lastCloneIR != file && ! lastCloneSaved) lastCloneIR.deleteFile();
+    lastCloneIR = file; lastCloneSaved = false;
+
+    const auto& c = v.setting;
+    if (c.nam != juce::File()) if (auto e = loadNam (c.nam); e.isNotEmpty()) return e;
+    if (auto e = loadCabIR (file); e.isNotEmpty()) return e;
+    applyValues ({ { "mode", (float) (int) c.mode }, { "gain", c.gain }, { "cab", (float) customCab }, { "source", c.nam != juce::File() ? 1.0f : 0.0f },
+                   { "comp_on", c.comp > 0 ? 1.0f : 0.0f }, { "comp_amt", c.comp > 0 ? c.comp : 5.0f },
+                   { "rev_on", c.reverbMix > 0 ? 1.0f : 0.0f }, { "rev_mix", c.reverbMix > 0 ? c.reverbMix : 3.0f }, { "rev_size", c.reverbSize },
+                   { "mst_comp", c.master }, { "gate", 2.0f } });
+    notice.clear();
+    params.state.setProperty ("preset", "Clone " + clone.referenceName.substring (0, 30) + " " + juce::String (index + 1), nullptr);
+    return {};
 }
 
 // Uttag och ingångsnivå hör till gitarren och ljudkortet, inte till ljudet.
@@ -309,6 +369,7 @@ juce::String AmpProcessor::savePreset (const juce::String& wanted)
             params.state.setProperty (slot.key, f.getFullPathName(), nullptr);
             xml.setAttribute (juce::Identifier (juce::String ("file_") + slot.key), f.getFullPathName());
         }
+    lastCloneSaved = true;
     if (! xml.writeTo (userFolder ("Presets").getChildFile (name + ".xml"))) return "Couldn't save the preset.";
     params.state.setProperty ("preset", name, nullptr);
     clean = currentValues();
